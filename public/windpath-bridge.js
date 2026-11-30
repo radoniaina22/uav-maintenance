@@ -2052,6 +2052,30 @@
   };
   const wpRenderMap = window.renderMap;
   window.renderMap = function uavRenderMap() { wpRenderMap(); try { drawRoute(); } catch (err) { console.warn('Route UAV :', err); } };
+  // Drone du plan (bleu) : WindPath le fait avancer dès que l'heure de décollage (ETA du point 0) est passée.
+  // Cette heure vaut « maintenant » après un import ou un chargement de plan : sans correction, le drone
+  // partait dès « Check waypoint wind ». Tant que le pilote n'a pas décollé (point 0 non passé), il reste
+  // au point 0 et les annonces « Estimated waypoint reached » de WindPath sont suspendues.
+  function holdPlanDrone() {
+    const first = (state.waypoints || [])[0];
+    if (!first || finite(first.actualPassedAt) || !state.droneMarker) return;
+    state.lastMissionEventCheckAt = null;
+    state.droneMarker.setLatLng([first.lat, first.lon]);
+    const el = state.droneMarker.getElement();
+    if (!el) return;
+    const plane = el.querySelector('.live-drone-plane');
+    if (plane) plane.style.transform = 'rotate(0deg)';
+    const status = el.querySelector('.live-drone-status');
+    if (status) setText(status, 'PLAN · AVANT DÉCOLLAGE');
+    const speeds = el.querySelector('.live-drone-speeds');
+    if (speeds) setText(speeds, 'GS — · AS — m/s');
+    const where = el.querySelector('.live-drone-position');
+    if (where) setText(where, `ALT ${finite(first.altitude) ? Math.round(first.altitude) : '—'} m · HDG —`);
+    const change = el.querySelector('.live-drone-air-change');
+    if (change) { change.hidden = true; change.textContent = ''; }
+  }
+  const wpUpdateDrone = window.updateDronePosition;
+  window.updateDronePosition = function uavUpdateDrone() { wpUpdateDrone(); try { holdPlanDrone(); } catch { /* carte en cours */ } };
   const wpUpdateReference = window.updateReferenceDronePosition;
   window.updateReferenceDronePosition = function uavUpdateReference() { wpUpdateReference(); try { syncDrones(); } catch { /* carte en cours */ } };
 
