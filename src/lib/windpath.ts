@@ -67,7 +67,7 @@ export interface WindpathRecord {
   reservePct: number;
   windCheckedAt: number | null;
   summary: {
-    distanceKm: number | null; estimatedMah: number | null; finalVoltage: number | null; marginPct: number | null;
+    distanceKm: number | null; estimatedMah: number | null; finalVoltage: number | null; landingMinVoltage?: number | null; marginPct: number | null;
     durationMin: number | null; maxWindMs: number | null; maxGustMs: number | null; delayS: number | null;
   };
   points: WindpathRecordPoint[];
@@ -120,6 +120,10 @@ export interface WindpathStatus {
   capacityMah: number | null;
   marginPct: number | null;
   finalVoltage: number | null;
+  /** tension mini estimée pendant l'atterrissage VTOL (creux du stationnaire) */
+  landingMinVoltage?: number | null;
+  /** seuil de failsafe batterie faible du drone (BATT_LOW_VOLT) */
+  failsafeVoltage?: number;
   durationMin: number | null;
   payloadKg: number | null;
   /** points ayant au moins une valeur réelle saisie (mAh cumulés ou tension) */
@@ -226,6 +230,9 @@ export interface PlanVerdict { level: VerdictLevel | 'none'; label: string; reas
 
 /** Seuil de la marge batterie : capacité restante après consommation estimée + réserve de route de 20 % */
 export const MARGIN_WARN_PCT = 10;
+/** Failsafe batterie faible (BATT_LOW_VOLT) si WindPath ne le transmet pas, et marge d'alerte sur la tension mini d'atterrissage */
+export const LANDING_FAILSAFE_V = 38;
+export const LANDING_VOLTAGE_WARN_MARGIN_V = 0.5;
 
 const n1 = (v: number) => v.toFixed(1).replace('.', ',');
 
@@ -244,6 +251,11 @@ export function planVerdict(s: WindpathStatus | null, history?: HistoryStats | n
   if (s.marginPct != null) {
     if (s.marginPct < 0) reasons.push({ level: 'danger', text: `réserve de 20 % non couverte (il manque ${Math.round(-s.marginPct)} % de la capacité)` });
     else if (s.marginPct < MARGIN_WARN_PCT) reasons.push({ level: 'warn', text: `marge batterie faible : ${Math.round(s.marginPct)} % après réserve` });
+  }
+  if (s.landingMinVoltage != null) {
+    const fs = s.failsafeVoltage ?? LANDING_FAILSAFE_V;
+    if (s.landingMinVoltage < fs) reasons.push({ level: 'danger', text: `tension mini à l'atterrissage ${n1(s.landingMinVoltage)} V, sous le failsafe batterie de ${n1(fs)} V : atterrissage interrompu (RTL) probable` });
+    else if (s.landingMinVoltage < fs + LANDING_VOLTAGE_WARN_MARGIN_V) reasons.push({ level: 'warn', text: `tension mini à l'atterrissage ${n1(s.landingMinVoltage)} V, à moins de ${n1(LANDING_VOLTAGE_WARN_MARGIN_V)} V du failsafe batterie (${n1(fs)} V)` });
   }
   const ref = history?.similar?.medianMah ?? history?.medianMah;
   if (history && ref != null && s.estimatedMah != null && history.n >= 3 && ref > s.estimatedMah * 1.15) {

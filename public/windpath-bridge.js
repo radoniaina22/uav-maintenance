@@ -29,6 +29,13 @@
   const round = (v, d = 0) => (finite(v) ? Math.round(v * 10 ** d) / 10 ** d : null);
   /** Réserve de route appliquée par WindPath (20 % de la consommation estimée) */
   const RESERVE = typeof ROUTE_RESERVE_FRACTION === 'number' ? ROUTE_RESERVE_FRACTION : 0.2;
+  /** Énergie des moteurs VTOL, non vue par le capteur de courant (décollage + atterrissage, logs MAL2.2) */
+  const vtolMah = () => (typeof unmeteredVtolMah === 'function' ? unmeteredVtolMah() : 0);
+  /** Budget batterie d'une consommation mesurée : + énergie VTOL non mesurée, + réserve de route */
+  const budgetMah = (mah) => (typeof batteryBudgetMah === 'function' ? batteryBudgetMah(mah) : mah * (1 + RESERVE));
+  /** Seuil de failsafe batterie faible (BATT_LOW_VOLT) et marge d'alerte sur la tension mini d'atterrissage */
+  const FAILSAFE_V = typeof LOW_BATTERY_FAILSAFE_V === 'number' ? LOW_BATTERY_FAILSAFE_V : 38;
+  const FAILSAFE_WARN_V = FAILSAFE_V + (typeof LANDING_FAILSAFE_WARNING_MARGIN_V === 'number' ? LANDING_FAILSAFE_WARNING_MARGIN_V : 0.5);
   const SESSION_KEY = 'uav.windpath.session.v1';
   const SESSION_MAX_AGE_MS = 3 * 24 * 3600 * 1000;
 
@@ -110,7 +117,7 @@
     });
     const capacity = Number(elements.batteryCapacity.value);
     const estMah = lastFinite(wps, 'cumulativeEstimatedMah');
-    const margin = finite(estMah) && capacity > 0 ? (1 - (estMah * (1 + RESERVE)) / capacity) * 100 : null;
+    const margin = finite(estMah) && capacity > 0 ? (1 - budgetMah(estMah) / capacity) * 100 : null;
     const etas = wps.map((w) => w.etaTimestamp).filter(finite);
     const age = finite(state.lastWindCheckAt) ? (Date.now() - state.lastWindCheckAt) / 60000 : null;
     return {
@@ -128,6 +135,8 @@
       capacityMah: capacity > 0 ? capacity : null,
       marginPct: round(margin, 1),
       finalVoltage: round(lastFinite(wps, 'estimatedVoltage'), 2),
+      landingMinVoltage: round(wps.length ? wps[wps.length - 1].estimatedLandingMinVoltage : null, 2),
+      failsafeVoltage: FAILSAFE_V,
       durationMin: etas.length > 1 ? round((etas[etas.length - 1] - etas[0]) / 60000, 1) : null,
       payloadKg: finite(Number(elements.payloadWeight.value)) ? Number(elements.payloadWeight.value) : null,
       realCount: wps.filter((w) => finite(w.actualCumulativeMah) || finite(w.actualVoltage)).length,
@@ -272,7 +281,7 @@
       reservePct: Math.round(RESERVE * 100),
       windCheckedAt: r(state.lastWindCheckAt),
       summary: {
-        distanceKm: s.distanceKm, estimatedMah: s.estimatedMah, finalVoltage: s.finalVoltage, marginPct: s.marginPct,
+        distanceKm: s.distanceKm, estimatedMah: s.estimatedMah, finalVoltage: s.finalVoltage, landingMinVoltage: s.landingMinVoltage, marginPct: s.marginPct,
         durationMin: s.durationMin, maxWindMs: s.maxWindMs, maxGustMs: s.maxGustMs, delayS: d ? Math.round(d.ms / 1000) : null,
       },
       points,
@@ -629,7 +638,7 @@
         .uav-gauge dl div { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
         .uav-gauge dt { display: flex; align-items: center; gap: 5px; color: #7f91b2; font-size: 10.5px; }
         .uav-gauge dt i { width: 7px; height: 7px; border-radius: 2px; background: #4f9cf9; }
-        .uav-gauge dt i.res { background: #f5b544; } .uav-gauge dt i.free { background: #2a3d5f; }
+        .uav-gauge dt i.res { background: #f5b544; } .uav-gauge dt i.vtol { background: #9cc6ff; } .uav-gauge dt i.free { background: #2a3d5f; }
         .uav-gauge dd { margin: 0; color: #e8eef9; font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
         .uav-gauge dd.ok { color: #3dd68c; } .uav-gauge dd.warn { color: #f5b544; } .uav-gauge dd.danger { color: #f26d6d; }
         .uav-gauge.over .g-used { stroke: #f26d6d; }
@@ -708,6 +717,8 @@
         /* indicateurs */
         .uav-kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 8px; }
         .uav-kpis[hidden] { display: none; }
+        .uav-kpis div.warn { box-shadow: inset 0 0 0 1px #f5b544; } .uav-kpis div.warn b { color: #f5b544; }
+        .uav-kpis div.danger { box-shadow: inset 0 0 0 1px #ff6b6b; } .uav-kpis div.danger b { color: #ff6b6b; }
         .uav-kpis div { display: grid; gap: 1px; padding: 8px 9px; border-radius: 12px; background: #0b1426; box-shadow: inset 0 0 0 1px #1c2a45; }
         .uav-kpis small { color: #6f84a8; font-size: 9.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap; }
         .uav-kpis b { color: #fff; font-size: 16px; font-weight: 800; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
@@ -1201,7 +1212,8 @@
       <circle class="g-track" cx="46" cy="46" r="38"/><circle class="g-res" cx="46" cy="46" r="38"/><circle class="g-used" cx="46" cy="46" r="38"/></svg>
       <div class="g-center"><b>—</b><small>UTILISÉ</small></div></div>
     <dl><div><dt><i></i>Estimé</dt><dd data-k="est">—</dd></div>
-      <div><dt title="Réserve de route : ${Math.round(RESERVE * 100)} % de l'estimation"><i class="res"></i>Réserve</dt><dd data-k="res">—</dd></div>
+      <div><dt title="Moteurs VTOL (décollage + atterrissage) : non comptés par le capteur de courant de la batterie, donc absents des mAh lus en station sol"><i class="vtol"></i>VTOL</dt><dd data-k="vtol">—</dd></div>
+      <div><dt title="Réserve de route : ${Math.round(RESERVE * 100)} % de l'estimation, VTOL compris"><i class="res"></i>Réserve</dt><dd data-k="res">—</dd></div>
       <div><dt><i class="free"></i>Marge</dt><dd data-k="free">—</dd></div></dl>`;
   gauge.setAttribute('role', 'meter');
   gauge.setAttribute('aria-label', 'Batterie : consommation estimée, réserve et marge');
@@ -1286,7 +1298,9 @@
       kpis.hidden = !peakA && !minV;
       setHtml(kpis, `<div><small>Courant max</small><b>${peakA ? num(peakA.v, 1) : '—'}<small>A</small></b>${at(peakA)}</div>`
         + `<div><small>Courant moyen</small><b>${currents.length ? num(currents.reduce((a, b) => a + b, 0) / currents.length, 1) : '—'}<small>A</small></b><em>${currents.length} tronçons</em></div>`
-        + `<div><small>Tension min</small><b>${minV ? num(minV.v, 1) : '—'}<small>V</small></b>${at(minV)}</div>`);
+        + (finite(s.landingMinVoltage)
+          ? `<div class="${s.landingMinVoltage < FAILSAFE_V ? 'danger' : s.landingMinVoltage < FAILSAFE_WARN_V ? 'warn' : ''}" title="Creux de tension du stationnaire pendant l'atterrissage VTOL ; failsafe batterie faible à ${num(FAILSAFE_V, 1)} V"><small>Tension min</small><b>${num(s.landingMinVoltage, 1)}<small>V</small></b><em>atterrissage</em></div>`
+          : `<div><small>Tension min</small><b>${minV ? num(minV.v, 1) : '—'}<small>V</small></b>${at(minV)}</div>`));
     }
     const realCum = lastFinite(wps, 'actualCumulativeMah');
     setText(statEls.consumptionChart, peakLeg ? `pic ${num(peakLeg.v)} mAh · pt ${wpLabel(wps[peakLeg.i], peakLeg.i)}` : '—');
@@ -1339,7 +1353,8 @@
 
     // jauge batterie
     const cap = s.capacityMah, est = s.estimatedMah;
-    const used = cap && finite(est) ? est / cap : null;
+    const vtol = finite(est) ? vtolMah() : 0;
+    const used = cap && finite(est) ? (est + vtol) / cap : null;
     const res = used == null ? 0 : Math.min(Math.max(0, 1 - used), used * RESERVE);
     const [usedArc, resArc] = [Math.min(1, used || 0) * C, res * C];
     gauge.querySelector('.g-used').style.strokeDasharray = `${usedArc} ${C}`;
@@ -1348,7 +1363,8 @@
     gauge.classList.toggle('over', used != null && used > 1);
     gauge.querySelector('.g-center b').textContent = used == null ? '—' : `${Math.round(used * 100)} %`;
     gauge.querySelector('[data-k="est"]').textContent = finite(est) ? `${num(est)} mAh` : '—';
-    gauge.querySelector('[data-k="res"]').textContent = finite(est) ? `${num(est * RESERVE)} mAh` : '—';
+    gauge.querySelector('[data-k="vtol"]').textContent = finite(est) ? `${num(vtol)} mAh` : '—';
+    gauge.querySelector('[data-k="res"]').textContent = finite(est) ? `${num((est + vtol) * RESERVE)} mAh` : '—';
     const free = gauge.querySelector('[data-k="free"]');
     free.textContent = s.marginPct == null ? '—' : `${num(s.marginPct, 1)} %`;
     free.className = s.marginPct == null ? '' : s.marginPct < 0 ? 'danger' : s.marginPct < 10 ? 'warn' : 'ok';
@@ -1356,9 +1372,9 @@
 
     // alertes WindPath, sans la note de modélisation de la charge (toujours présente)
     const warn = elements.energyWarning;
-    const lines = warn && !warn.hidden ? (warn.textContent.match(/[^.]+(?:\.(?=\s|$)|$)/g) || []).map((t) => t.trim()).filter((t) => t && !/^Payload is modeled/.test(t)) : [];
+    const lines = warn && !warn.hidden ? warn.textContent.split(/(?<=\.)\s+(?=[A-Z])/).map((t) => t.trim()).filter((t) => t && !/^Payload is modeled/.test(t)) : [];
     alerts.hidden = !lines.length;
-    setHtml(alerts, lines.map((t) => `<p class="${/exceeds|Over capacity/i.test(t) ? 'danger' : ''}">⚠ <span>${esc(t)}</span></p>`).join(''));
+    setHtml(alerts, lines.map((t) => `<p class="${/exceeds|Over capacity|below the/i.test(t) ? 'danger' : ''}">⚠ <span>${esc(t)}</span></p>`).join(''));
 
     // frise horaire
     const stops = [];
@@ -2283,7 +2299,7 @@
         const estEnd = lastFinite(wps, 'cumulativeEstimatedMah');
         if (cap > 0 && finite(estEnd) && !last) {
           const projected = w.actualCumulativeMah + (estEnd - est);
-          const margin = (1 - (projected * (1 + RESERVE)) / cap) * 100;
+          const margin = (1 - budgetMah(projected) / cap) * 100;
           if (margin < 0) { parts.push(`Alerte batterie : la réserve de ${Math.round(RESERVE * 100)} % sera entamée avant l'atterrissage.`); urgent = true; }
           else if (margin < 10) { parts.push(`Alerte batterie : marge projetée ${spokenNum(margin)} %, réserve comprise.`); urgent = true; }
         }

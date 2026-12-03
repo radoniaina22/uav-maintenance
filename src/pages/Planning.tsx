@@ -6,7 +6,7 @@ import type { Drone, FlightPlan, HealthFacility } from '../lib/types';
 import { Badge, ErrorBox, Field, Modal } from '../components/ui';
 import { Icon } from '../components/icons';
 import {
-  FlightNavState, HistoryFlight, historyStats, HistoryStats, PlanFile, PlanningLayout, PlanningNavState, planVerdict, SOURCE_LABEL,
+  FlightNavState, HistoryFlight, historyStats, HistoryStats, PlanFile, PlanningLayout, PlanningNavState, planVerdict, SOURCE_LABEL, LANDING_FAILSAFE_V, LANDING_VOLTAGE_WARN_MARGIN_V,
   TransferField, transferFields, WindpathLive, WindpathResult, WindpathStatus,
 } from '../lib/windpath';
 import { useLiveTraffic } from '../lib/liveTraffic';
@@ -369,6 +369,11 @@ export default function Planning() {
                   <div className={(status.maxGustMs ?? 0) > 15 ? 'danger' : ''}><dt>Rafale</dt><dd>{status.maxGustMs == null ? '—' : `${fr(status.maxGustMs)} m/s`}</dd></div>
                   <div className={status.marginPct != null && status.marginPct < 0 ? 'danger' : status.marginPct != null && status.marginPct < 10 ? 'warn' : ''}><dt>Consommation</dt><dd>{mah(status.estimatedMah)}</dd></div>
                   <div className={status.marginPct != null && status.marginPct < 0 ? 'danger' : status.marginPct != null && status.marginPct < 10 ? 'warn' : ''}><dt>Marge (réserve 20 %)</dt><dd>{status.marginPct == null ? '—' : `${Math.round(status.marginPct)} %`}</dd></div>
+                  {status.landingMinVoltage != null && (() => {
+                    const fs = status.failsafeVoltage ?? LANDING_FAILSAFE_V;
+                    const v = status.landingMinVoltage;
+                    return <div className={v < fs ? 'danger' : v < fs + LANDING_VOLTAGE_WARN_MARGIN_V ? 'warn' : ''} title={`Creux de tension du stationnaire VTOL, à comparer au failsafe batterie faible (${fr(fs)} V)`}><dt>Tension mini atterr.</dt><dd>{fr(v)} V</dd></div>;
+                  })()}
                   <div><dt>Durée</dt><dd>{minutes(status.durationMin)}</dd></div>
                   <div className={!status.windChecked || (status.windCheckAgeMin ?? 0) > 60 ? 'warn' : ''}><dt>Vent vérifié</dt><dd>{!status.windChecked ? 'non' : (status.windCheckAgeMin ?? 0) < 1 ? 'à l\'instant' : `il y a ${status.windCheckAgeMin} min`}</dd></div>
                   <div><dt>Valeurs réelles</dt><dd>{status.realCount ?? 0} / {status.waypointCount} pts</dd></div>

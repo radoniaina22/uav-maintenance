@@ -55,26 +55,56 @@ const FLIGHT_REFERENCE = {
   loadedCruiseCurrentAmps: 16.149,
   emptyCruiseCurrentAmps: 15.541,
   minimumVoltage: 33.91,
+  // Cruise voltage vs metered mAh, normalised to a 50.00 V resting departure and to
+  // averageCurrentAmps (sag 0.03406 ohm). Median of 18 MAL2.2 logs (Oct-Nov 2026);
+  // above 38 Ah from the longest flight only. Extrapolated linearly beyond the last sample.
   voltageSamples: [
-    { usedMah: 0, voltage: 49.97 },
-    { usedMah: 3000, voltage: 48.56 },
-    { usedMah: 5000, voltage: 48.34 },
-    { usedMah: 7000, voltage: 48.13 },
-    { usedMah: 9000, voltage: 48.13 },
-    { usedMah: 11000, voltage: 47.81 },
-    { usedMah: 13000, voltage: 47.50 },
-    { usedMah: 15000, voltage: 47.19 },
-    { usedMah: 17000, voltage: 46.59 },
-    { usedMah: 19000, voltage: 46.25 },
-    { usedMah: 21000, voltage: 45.94 },
-    { usedMah: 23000, voltage: 45.06 },
-    { usedMah: 25000, voltage: 44.81 },
-    { usedMah: 27000, voltage: 44.31 },
-    { usedMah: 29000, voltage: 43.78 },
-    { usedMah: 31000, voltage: 43.28 },
-    { usedMah: 33000, voltage: 42.59 },
-    { usedMah: 35000, voltage: 42.09 },
-    { usedMah: 36553, voltage: 42.09 }
+    { usedMah: 0, voltage: 50.00 },
+    { usedMah: 1000, voltage: 48.89 },
+    { usedMah: 2000, voltage: 48.72 },
+    { usedMah: 3000, voltage: 48.60 },
+    { usedMah: 4000, voltage: 48.52 },
+    { usedMah: 5000, voltage: 48.43 },
+    { usedMah: 6000, voltage: 48.36 },
+    { usedMah: 7000, voltage: 48.28 },
+    { usedMah: 8000, voltage: 48.21 },
+    { usedMah: 9000, voltage: 48.15 },
+    { usedMah: 10000, voltage: 48.00 },
+    { usedMah: 11000, voltage: 47.91 },
+    { usedMah: 12000, voltage: 47.75 },
+    { usedMah: 13000, voltage: 47.61 },
+    { usedMah: 14000, voltage: 47.43 },
+    { usedMah: 15000, voltage: 47.22 },
+    { usedMah: 16000, voltage: 46.98 },
+    { usedMah: 17000, voltage: 46.74 },
+    { usedMah: 18000, voltage: 46.46 },
+    { usedMah: 19000, voltage: 46.24 },
+    { usedMah: 20000, voltage: 45.93 },
+    { usedMah: 21000, voltage: 45.79 },
+    { usedMah: 22000, voltage: 45.48 },
+    { usedMah: 23000, voltage: 45.20 },
+    { usedMah: 24000, voltage: 45.01 },
+    { usedMah: 25000, voltage: 44.68 },
+    { usedMah: 26000, voltage: 44.49 },
+    { usedMah: 27000, voltage: 44.21 },
+    { usedMah: 28000, voltage: 43.88 },
+    { usedMah: 29000, voltage: 43.52 },
+    { usedMah: 30000, voltage: 43.27 },
+    { usedMah: 31000, voltage: 42.98 },
+    { usedMah: 32000, voltage: 42.69 },
+    { usedMah: 33000, voltage: 42.43 },
+    { usedMah: 34000, voltage: 42.16 },
+    { usedMah: 35000, voltage: 41.82 },
+    { usedMah: 36000, voltage: 41.55 },
+    { usedMah: 37000, voltage: 41.31 },
+    { usedMah: 38000, voltage: 40.93 },
+    { usedMah: 39000, voltage: 40.64 },
+    { usedMah: 40000, voltage: 40.36 },
+    { usedMah: 41000, voltage: 40.17 },
+    { usedMah: 42000, voltage: 39.97 },
+    { usedMah: 43000, voltage: 39.78 },
+    { usedMah: 44000, voltage: 39.60 },
+    { usedMah: 45000, voltage: 39.40 }
   ]
 };
 const FLIGHT_PHASE_REFERENCE = {
@@ -82,8 +112,34 @@ const FLIGHT_PHASE_REFERENCE = {
   takeoff: { durationSeconds: 32.4, usedMah: 86 },
   landing: { durationSeconds: 78, usedMah: 44 }
 };
+// VTOL lift motors are not seen by the battery current sensor (BAT counts the pusher
+// and avionics only). ESC telemetry of the 18 MAL2.2 logs: ~950 mAh for the VTOL takeoff
+// and ~1,350 mAh for the VTOL landing (a go-around adds ~1,100 mAh). Counted in the
+// battery budget, not in the metered mAh that pilots read on the ground station.
+const VTOL_UNMETERED_MAH = { takeoff: 950, landing: 1350 };
+// Low-battery failsafe (BATT_LOW_VOLT). During the VTOL landing the hover load sags the
+// pack below the cruise voltage: sag = 1.02 V + 0.0461 V per metered Ah (logs, sd 0.15 V).
+const LOW_BATTERY_FAILSAFE_V = 38;
+const LANDING_FAILSAFE_WARNING_MARGIN_V = 0.5;
+const LANDING_SAG = { baseV: 1.02, perAhV: 0.0461 };
+// Resting voltage read after landing, relative to the cruise reference voltage.
+const POST_LANDING_OFFSET_V = -0.43;
 const EMPTY_CRUISE_CURRENT_AMPS = FLIGHT_REFERENCE.emptyCruiseCurrentAmps;
 const LOADED_CRUISE_CURRENT_AMPS = FLIGHT_REFERENCE.loadedCruiseCurrentAmps;
+
+function unmeteredVtolMah() {
+  return VTOL_UNMETERED_MAH.takeoff + VTOL_UNMETERED_MAH.landing;
+}
+
+// Battery budget of a route: metered estimate + unmetered VTOL energy, plus the route reserve.
+function batteryBudgetMah(estimatedMah) {
+  if (!Number.isFinite(estimatedMah)) return null;
+  return (estimatedMah + unmeteredVtolMah()) * (1 + ROUTE_RESERVE_FRACTION);
+}
+
+function landingVoltageSag(usedMah) {
+  return LANDING_SAG.baseV + LANDING_SAG.perAhV * Math.max(0, usedMah) / 1000;
+}
 
 function currentForPayload(payloadKg) {
   const payloadFraction = Math.max(0, payloadKg) / FLIGHT_REFERENCE.payloadKg;
@@ -1059,7 +1115,10 @@ function voltageForUsedMah(usedMah, departureVoltage, currentAmps) {
   if (usedMah <= samples[0].usedMah) {
     referenceVoltage = samples[0].voltage;
   } else if (usedMah >= samples[samples.length - 1].usedMah) {
-    referenceVoltage = samples[samples.length - 1].voltage;
+    const last = samples[samples.length - 1];
+    const previous = samples[samples.length - 2];
+    const slope = (last.voltage - previous.voltage) / (last.usedMah - previous.usedMah);
+    referenceVoltage = last.voltage + slope * (usedMah - last.usedMah);
   } else {
     const upperIndex = samples.findIndex(sample => sample.usedMah >= usedMah);
     const lower = samples[Math.max(0, upperIndex - 1)];
@@ -1107,6 +1166,7 @@ function updateEnergyEstimates() {
       waypoint.cumulativeEstimatedMah = null;
       waypoint.estimatedVoltage = null;
       waypoint.estimatedVoltageLoadAdjustmentV = null;
+      waypoint.estimatedLandingMinVoltage = null;
       previousArrival = null;
       if (hasDropPoint(waypoint)) payloadOnboardKg = 0;
       return;
@@ -1153,8 +1213,9 @@ function updateEnergyEstimates() {
     waypoint.verticalSpeedMps = verticalSpeedMps;
     waypoint.verticalCurrentAdjustmentA = verticalCurrentAdjustmentA;
     waypoint.cumulativeEstimatedMah = cumulativeMah;
-    const voltageCurrentA = index === state.waypoints.length - 1
-      ? landingCurrentA
+    const isFinalWaypoint = index === state.waypoints.length - 1;
+    const voltageCurrentA = isFinalWaypoint
+      ? FLIGHT_REFERENCE.averageCurrentAmps
       : index === 0
         ? takeoffCurrentA
         : estimatedCurrentA;
@@ -1163,8 +1224,27 @@ function updateEnergyEstimates() {
       validDepartureVoltage ? departureVoltage : null,
       voltageCurrentA
     );
-    waypoint.estimatedVoltage = voltageEstimate.voltage;
-    waypoint.estimatedVoltageLoadAdjustmentV = voltageEstimate.loadAdjustmentV;
+    if (isFinalWaypoint) {
+      // Final point: resting voltage after landing (measured offset from the cruise reference).
+      waypoint.estimatedVoltage = Number.isFinite(voltageEstimate.voltage)
+        ? voltageEstimate.voltage + POST_LANDING_OFFSET_V
+        : null;
+      waypoint.estimatedVoltageLoadAdjustmentV = POST_LANDING_OFFSET_V;
+      // Lowest voltage of the VTOL landing: cruise voltage when the landing starts minus the hover sag.
+      const landingStartMah = cumulativeMah - landingMah;
+      const landingStart = voltageForUsedMah(
+        landingStartMah,
+        validDepartureVoltage ? departureVoltage : null,
+        FLIGHT_REFERENCE.averageCurrentAmps
+      );
+      waypoint.estimatedLandingMinVoltage = Number.isFinite(landingStart.voltage)
+        ? landingStart.voltage - landingVoltageSag(landingStartMah)
+        : null;
+    } else {
+      waypoint.estimatedVoltage = voltageEstimate.voltage;
+      waypoint.estimatedVoltageLoadAdjustmentV = voltageEstimate.loadAdjustmentV;
+      waypoint.estimatedLandingMinVoltage = null;
+    }
     previousArrival = waypoint.etaTimestamp;
     if (hasDropPoint(waypoint)) payloadOnboardKg = 0;
   });
@@ -1240,10 +1320,12 @@ function updateEnergySummary() {
   const estimatedWaypoints = state.waypoints.filter(waypoint => Number.isFinite(waypoint.cumulativeEstimatedMah));
   const finalWaypoint = estimatedWaypoints[estimatedWaypoints.length - 1];
   const estimatedUsedMah = finalWaypoint?.cumulativeEstimatedMah ?? null;
-  const reserveMah = Number.isFinite(estimatedUsedMah) ? estimatedUsedMah * ROUTE_RESERVE_FRACTION : null;
-  const plannedMah = Number.isFinite(reserveMah) ? estimatedUsedMah + reserveMah : null;
+  const vtolUnmeteredMah = Number.isFinite(estimatedUsedMah) ? unmeteredVtolMah() : null;
+  const routeEnergyMah = Number.isFinite(estimatedUsedMah) ? estimatedUsedMah + vtolUnmeteredMah : null;
+  const reserveMah = Number.isFinite(routeEnergyMah) ? routeEnergyMah * ROUTE_RESERVE_FRACTION : null;
+  const plannedMah = Number.isFinite(routeEnergyMah) ? batteryBudgetMah(estimatedUsedMah) : null;
   const validCapacity = Number.isFinite(capacityMah) && capacityMah > 0;
-  const usedPercent = validCapacity && Number.isFinite(estimatedUsedMah) ? estimatedUsedMah / capacityMah * 100 : null;
+  const usedPercent = validCapacity && Number.isFinite(routeEnergyMah) ? routeEnergyMah / capacityMah * 100 : null;
   const reservePercent = validCapacity && Number.isFinite(reserveMah) ? reserveMah / capacityMah * 100 : null;
   const plannedPercent = validCapacity && Number.isFinite(plannedMah) ? plannedMah / capacityMah * 100 : null;
   const remainingPercent = Number.isFinite(plannedPercent) ? Math.max(0, 100 - plannedPercent) : null;
@@ -1273,7 +1355,7 @@ function updateEnergySummary() {
     ? `${Math.round(landingMah)} mAh · ${Math.round(FLIGHT_PHASE_REFERENCE.landing.durationSeconds)} s`
     : "—";
   elements.batteryBudgetEstimate.textContent = Number.isFinite(estimatedUsedMah)
-    ? `${Math.round(estimatedUsedMah).toLocaleString()} mAh`
+    ? `${Math.round(estimatedUsedMah).toLocaleString()} mAh + ${vtolUnmeteredMah.toLocaleString()} VTOL`
     : "—";
   elements.batteryBudgetPlanned.textContent = Number.isFinite(plannedMah)
     ? `${Math.round(plannedMah).toLocaleString()} mAh`
@@ -1303,17 +1385,18 @@ function updateEnergySummary() {
       ? "Check waypoint winds to calculate the route budget."
       : plannedMah > capacityMah
         ? `Over capacity by ${Math.round(plannedMah - capacityMah).toLocaleString()} mAh, including reserve.`
-        : `${Math.round(capacityMah - plannedMah).toLocaleString()} mAh remains after estimated use and reserve.`;
+        : `${Math.round(capacityMah - plannedMah).toLocaleString()} mAh remains after estimated use (unmetered VTOL included) and reserve.`;
   elements.actualTotalMah.textContent = !state.waypoints.length
     ? "—"
     : actualEntries.length
       ? `${Math.round(actualTotal).toLocaleString()} mAh (${actualEntries.length}/${state.waypoints.length} waypoints)`
       : "Enter real cumulative mAh";
+  const landingMinVoltage = finalWaypoint?.estimatedLandingMinVoltage;
   elements.estimatedFinalVoltage.textContent = finalWaypoint && Number.isFinite(finalWaypoint.estimatedVoltage)
-    ? `${finalWaypoint.estimatedVoltage.toFixed(1)} V`
+    ? `${finalWaypoint.estimatedVoltage.toFixed(1)} V${Number.isFinite(landingMinVoltage) ? ` · landing min ${landingMinVoltage.toFixed(1)} V` : ""}`
     : "—";
   elements.estimatedCapacityUsed.textContent = finalWaypoint && Number.isFinite(capacityMah) && capacityMah > 0
-    ? `${(finalWaypoint.cumulativeEstimatedMah / capacityMah * 100).toFixed(1)}%`
+    ? `${((finalWaypoint.cumulativeEstimatedMah + unmeteredVtolMah()) / capacityMah * 100).toFixed(1)}%`
     : "—";
   elements.payloadEnergyFactor.textContent = Number.isFinite(payloadCurrentFactor)
     ? `${payloadCurrentFactor.toFixed(4)}×`
@@ -1332,14 +1415,22 @@ function updateEnergySummary() {
   if (Number.isFinite(capacityMah) && capacityMah > 0 && FLIGHT_REFERENCE.usedMah > capacityMah) {
     warnings.push(`Reference log reports ${FLIGHT_REFERENCE.usedMah.toLocaleString()} mAh, ${(FLIGHT_REFERENCE.usedMah - capacityMah).toLocaleString()} mAh above the configured capacity. Check the battery rating and current counter calibration.`);
   }
-  if (finalWaypoint && Number.isFinite(capacityMah) && capacityMah > 0 && finalWaypoint.cumulativeEstimatedMah > capacityMah) {
-    warnings.push("The route estimate exceeds the configured battery capacity.");
+  if (finalWaypoint && Number.isFinite(capacityMah) && capacityMah > 0 && routeEnergyMah > capacityMah) {
+    warnings.push("The route estimate, unmetered VTOL energy included, exceeds the configured battery capacity.");
+  }
+  if (Number.isFinite(landingMinVoltage)) {
+    if (landingMinVoltage < LOW_BATTERY_FAILSAFE_V) {
+      warnings.push(`Estimated minimum voltage during the VTOL landing is ${landingMinVoltage.toFixed(1)} V, below the ${LOW_BATTERY_FAILSAFE_V} V low-battery failsafe: the landing may be aborted (RTL).`);
+    } else if (landingMinVoltage < LOW_BATTERY_FAILSAFE_V + LANDING_FAILSAFE_WARNING_MARGIN_V) {
+      warnings.push(`Estimated minimum voltage during the VTOL landing is ${landingMinVoltage.toFixed(1)} V, within ${LANDING_FAILSAFE_WARNING_MARGIN_V} V of the ${LOW_BATTERY_FAILSAFE_V} V low-battery failsafe.`);
+    }
   }
   if (Number.isFinite(actualTotal) && Number.isFinite(capacityMah) && capacityMah > 0 && actualTotal > capacityMah) {
     warnings.push("Real cumulative battery use exceeds the configured battery capacity.");
   }
-  if (finalWaypoint && finalWaypoint.cumulativeEstimatedMah > FLIGHT_REFERENCE.usedMah) {
-    warnings.push("This estimate extends beyond the measured flight log; voltage holds at the final reference-bin drop offset to your departure voltage.");
+  const lastVoltageSample = FLIGHT_REFERENCE.voltageSamples[FLIGHT_REFERENCE.voltageSamples.length - 1];
+  if (finalWaypoint && finalWaypoint.cumulativeEstimatedMah > lastVoltageSample.usedMah) {
+    warnings.push(`This estimate extends beyond the measured flight logs (${lastVoltageSample.usedMah.toLocaleString()} mAh); the voltage curve is extrapolated.`);
   }
   if (state.waypoints.some(hasDropPoint)) {
     warnings.push("Payload is modeled as onboard through the drop point, then exactly 0 kg on every subsequent leg.");
@@ -1733,7 +1824,7 @@ function makeWaypoint({ lat, lon, altitude = 100, frame = 3, sequence, command =
     wind: null, gust: null, forecastTime: null, sampledAltitude: null, altitudeNote: "",
     etaTimestamp: null, groundSpeed: null, airSpeed: null, speedSetting: null, speedChanged: false, estimateNote: "",
     estimatedUsedMah: null, estimatedCurrentA: null, cumulativeEstimatedMah: null, estimatedVoltage: null,
-    estimatedVoltageLoadAdjustmentV: null,
+    estimatedVoltageLoadAdjustmentV: null, estimatedLandingMinVoltage: null,
     legPayloadKg: null, verticalSpeedMps: null, verticalCurrentAdjustmentA: null,
     actualPassedAt: null,
     actualUsedMah: null, actualCumulativeMah: null, cumulativeActualMah: null, actualVoltage: null
@@ -1904,6 +1995,7 @@ async function fetchForecastForMission() {
     waypoint.cumulativeEstimatedMah = null;
     waypoint.estimatedVoltage = null;
     waypoint.estimatedVoltageLoadAdjustmentV = null;
+    waypoint.estimatedLandingMinVoltage = null;
   });
   updateEnergySummary();
   drawEnergyCharts();
@@ -1949,6 +2041,7 @@ async function fetchForecastForMission() {
       waypoint.cumulativeEstimatedMah = null;
       waypoint.estimatedVoltage = null;
       waypoint.estimatedVoltageLoadAdjustmentV = null;
+      waypoint.estimatedLandingMinVoltage = null;
     });
     renderWaypoints();
     console.error("Could not retrieve the wind forecast:", error);
@@ -2631,6 +2724,7 @@ function cancelForecastRequest() {
     waypoint.cumulativeEstimatedMah = null;
     waypoint.estimatedVoltage = null;
     waypoint.estimatedVoltageLoadAdjustmentV = null;
+    waypoint.estimatedLandingMinVoltage = null;
   });
   updateEnergySummary();
   drawEnergyCharts();

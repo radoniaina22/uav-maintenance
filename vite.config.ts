@@ -7,7 +7,7 @@ export default defineConfig({
   base: './',
   server: {
     // sorties des tests Playwright : leur réécriture verrouille les fichiers sous Windows (EBUSY) et fait planter le serveur
-    watch: { ignored: ['**/playwright-report/**', '**/test-results/**', '**/backups/**'] },
+    watch: { ignored: ['**/playwright-report/**', '**/test-results/**', '**/backups/**', '**/non-public data/**'] },
   },
   build: {
     rollupOptions: {
