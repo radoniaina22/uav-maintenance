@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { as, ok, PASSWORD, USERS } from './env';
+import { as, fixture, ok, PASSWORD, USERS } from './env';
 import type { UserKey } from './env';
 
 /** Parcours de l'interface dans le navigateur */
@@ -168,4 +168,37 @@ test('page Alertes : l\'administrateur voit l\'activation, les types et les seui
   await expect(page.getByRole('heading', { name: 'Types d\'alertes' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Seuils' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Activer les alertes' })).toBeVisible();
+});
+
+test('transfert groupé : pièces ajoutées par code, pièce montée refusée, transfert vers un autre drone port', async ({ page }) => {
+  const nord = await as('nord');
+  const fx = fixture();
+  const codes = await ok(nord.rpc('create_parts', { p_type: 'MOV', p_qty: 3, p_port: fx.ports.nord, p_notes: 'Test automatique' })) as string[];
+  const mounted = await ok(nord.from('parts').select('id').eq('code', codes[2]).single());
+  const at = `${new Date().toISOString().slice(0, 10)}T00:00:00`;
+  await ok(nord.rpc('mount_part', { p_part: mounted.id, p_drone: fx.drones.nord, p_slot: 'MOV-ARD', p_zone: null, p_at: at }));
+  const errors = watchErrors(page);
+  await login(page, 'nord');
+  await page.goto('/#/pieces/transfert');
+  const code = page.getByLabel('Code pièce');
+  for (const c of codes.slice(0, 2)) {
+    await code.fill(c);
+    await page.getByRole('button', { name: 'Ajouter' }).click();
+    await expect(page.locator('.tr-list')).toContainText(c);
+  }
+  // doublon et pièce montée : refusés, la liste ne bouge pas
+  await code.fill(codes[0]);
+  await page.getByRole('button', { name: 'Ajouter' }).click();
+  await expect(page.locator('.ss-toast')).toContainText('déjà dans la liste');
+  await code.fill(codes[2]);
+  await page.getByRole('button', { name: 'Ajouter' }).click();
+  await expect(page.locator('.ss-toast')).toContainText('démontez-la');
+  await expect(page.locator('.tr-list li')).toHaveCount(2);
+  await page.getByRole('button', { name: 'E2E Sud' }).click();
+  await page.getByRole('button', { name: /Transférer 2 pièces vers E2E Sud/ }).click();
+  await expect(page.locator('.tr-done')).toContainText('2 pièces transférées vers E2E Sud');
+  const moved = await ok(nord.from('parts').select('code').in('code', codes.slice(0, 2)));
+  expect(moved).toHaveLength(0); // désormais hors du drone port Nord
+  await ok(nord.rpc('unmount_part', { p_part: mounted.id, p_to: 'stock', p_at: at, p_reason: null }));
+  expect(errors).toEqual([]);
 });

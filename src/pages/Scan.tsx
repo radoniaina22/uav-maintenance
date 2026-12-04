@@ -410,6 +410,7 @@ export default function Scan() {
             <button type="button" onClick={() => setDrone(null)} aria-label="Oublier le drone courant">✕</button>
           </span>
         ) : <span className="ss-drone ghost small">Scannez un drone pour le choisir</span>}
+        <Link className="btn btn-sm" to="/pieces/transfert" title="Scanner plusieurs pièces et les transférer vers un autre drone port">⇄ Transfert groupé</Link>
       </div>
 
       <div className={`ss-grid${part ? ' has-part' : ''}`}>

@@ -512,3 +512,35 @@ test.describe('Pièces : servos d\'aileron et de gouverne interchangeables', () 
     for (const p of [seg, sea, sea2]) await ok(nord.rpc('unmount_part', { p_part: p.id, p_to: 'stock', p_at: at, p_reason: null }));
   });
 });
+
+test.describe('Pièces : transfert groupé', () => {
+  test('tout ou rien : une pièce montée bloque le lot ; un autre drone port ne peut pas transférer les pièces', async () => {
+    const nord = await as('nord');
+    const sud = await as('sud');
+    const codes = await ok(nord.rpc('create_parts', { p_type: 'MOV', p_qty: 3, p_port: fx.ports.nord, p_notes: 'Test automatique' })) as string[];
+    const parts = await ok(nord.from('parts').select('id, code').in('code', codes)) as { id: string; code: string }[];
+    const [a, b, c] = codes.map((code) => parts.find((p) => p.code === code)!);
+    const at = `${today}T00:00:00`;
+    // un pilote ne voit que son drone port, mais peut choisir les autres comme destination
+    const dest = await ok(nord.rpc('part_transfer_destinations')) as { id: string; name: string }[];
+    expect(dest.map((d) => d.id)).toEqual(expect.arrayContaining([fx.ports.nord, fx.ports.sud]));
+    // une pièce montée dans le lot : rien n'est transféré, le message cite son code
+    await ok(nord.rpc('mount_part', { p_part: c.id, p_drone: fx.drones.nord, p_slot: 'MOV-AVG', p_zone: null, p_at: at }));
+    expect(await expectError(nord.rpc('transfer_parts', { p_parts: [a.id, b.id, c.id], p_to_port: fx.ports.sud, p_reason: 'Test automatique' })))
+      .toContain(c.code);
+    const still = await ok(nord.from('parts').select('drone_port_id').in('id', [a.id, b.id]));
+    expect(still.every((p: { drone_port_id: string }) => p.drone_port_id === fx.ports.nord)).toBe(true);
+    await ok(nord.rpc('unmount_part', { p_part: c.id, p_to: 'quarantaine', p_at: at, p_reason: 'Test automatique' }));
+    // l'autre drone port ne peut pas transférer les pièces de Nord
+    await expectError(sud.rpc('transfer_parts', { p_parts: [a.id], p_to_port: fx.ports.sud, p_reason: null }));
+    // lot valide (stock + quarantaine, doublon ignoré) : un événement par pièce
+    expect(await ok(nord.rpc('transfer_parts', { p_parts: [a.id, b.id, c.id, a.id], p_to_port: fx.ports.sud, p_reason: 'Test automatique' }))).toBe(3);
+    const moved = await ok(sud.from('v_parts').select('id, status, drone_port_id').in('id', [a.id, b.id, c.id]));
+    expect(moved).toHaveLength(3);
+    expect(moved.find((p: { id: string }) => p.id === c.id).status).toBe('quarantaine');
+    const events = await ok(sud.from('part_events').select('part_id').eq('event_type', 'transfert').in('part_id', [a.id, b.id, c.id]));
+    expect(events).toHaveLength(3);
+    // déjà à destination : refusé
+    expect(await expectError(sud.rpc('transfer_parts', { p_parts: [a.id], p_to_port: fx.ports.sud, p_reason: null }))).toContain('déjà dans ce drone port');
+  });
+});

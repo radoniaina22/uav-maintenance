@@ -3,7 +3,7 @@ import { supabase, unwrap } from '../lib/supabase';
 import { useApp } from '../lib/app';
 import type { PartRow, PartType } from '../lib/types';
 import { hours, num, toNum, toStr, type Level } from '../lib/format';
-import { cycles, fetchMountWarnings, nowLocal, pctLevel, potentialLevel, remainingCycles, remainingHours, TANGO4_ZONES, zoneLabel } from '../lib/parts';
+import { cycles, fetchMountWarnings, nowLocal, useTransferDestinations, pctLevel, potentialLevel, remainingCycles, remainingHours, TANGO4_ZONES, zoneLabel } from '../lib/parts';
 import { ErrorBox, Field, Modal, PortSelect, Progress } from './ui';
 import { Icon } from './icons';
 import { ChoiceCards, ContextBanner, FormSection, QuickChips, RouteView } from './FormKit';
@@ -303,7 +303,7 @@ export function StatusModal({ part, to, onClose, onDone }: { part: PartRow; to: 
 // Transfert d'une pièce de rechange vers un autre drone port
 // ---------------------------------------------------------------------
 export function TransferPartModal({ part, onClose, onDone }: { part: PartRow; onClose: () => void; onDone: () => void }) {
-  const { ports } = useApp();
+  const ports = useTransferDestinations();
   const [to, setTo] = useState('');
   const [reason, setReason] = useState('');
   const { error, busy, run } = useAction(onDone);
@@ -311,11 +311,11 @@ export function TransferPartModal({ part, onClose, onDone }: { part: PartRow; on
     e.preventDefault();
     run(async () => unwrap(await supabase.rpc('transfer_part', { p_part: part.id, p_to_port: to, p_reason: toStr(reason) })));
   };
-  const dest = ports.filter((p) => p.id !== part.drone_port_id && p.active);
+  const dest = (ports ?? []).filter((p) => p.id !== part.drone_port_id);
   return (
     <Modal title={`Transférer ${part.code}`} onClose={onClose} footer={<Footer form="tp-form" busy={busy} disabled={!to} onClose={onClose} label="⇄ Transférer" />}>
       <form id="tp-form" className="bm-form fk-form" onSubmit={submit}>
-        <RouteView from={part.drone_port_name ?? '—'} to={ports.find((p) => p.id === to)?.name} />
+        <RouteView from={part.drone_port_name ?? '—'} to={ports?.find((p) => p.id === to)?.name} />
         <FormSection icon="pin" title="Drone port de destination">
           <div className="bm-packs">
             {dest.map((p) => (

@@ -70,6 +70,7 @@ export function pageTitle(pathname: string): { section: string; title: string } 
   if (/^\/drones\/[^/]+\/historique/.test(pathname)) return { section: 'Maintenance · Drones', title: 'Historique technique' };
   if (/^\/drones\/[^/]+/.test(pathname)) return { section: 'Maintenance · Drones', title: 'Fiche drone' };
   if (pathname === '/pieces/etiquettes') return { section: 'Maintenance · Pièces', title: 'Étiquettes QR' };
+  if (pathname === '/pieces/transfert') return { section: 'Maintenance · Pièces', title: 'Transfert groupé' };
   if (pathname === '/scan') return { section: 'Maintenance · Pièces', title: 'Mode atelier' };
   if (/^\/pieces\/[^/]+/.test(pathname)) return { section: 'Maintenance · Pièces', title: 'Fiche pièce' };
   if (/^\/batteries\/[^/]+/.test(pathname)) return { section: 'Maintenance · Batteries', title: 'Fiche batterie' };

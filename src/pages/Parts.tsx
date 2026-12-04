@@ -133,6 +133,7 @@ export default function Parts() {
       <PageHeader title="Pièces & stock" subtitle="Potentiel de chaque pièce, configuration des drones, stock de rechange et approvisionnement"
         actions={<>
           <Link className="btn" to="/scan"><Icon name="scan" size={16} /> Mode atelier</Link>
+          <Link className="btn" to="/pieces/transfert" title="Scanner plusieurs pièces et les transférer ensemble vers un autre drone port">⇄ Transfert groupé</Link>
           <button className="btn btn-primary" onClick={() => setModal({ kind: 'create' })}>+ Entrée en stock</button>
         </>} />
 
@@ -592,9 +593,16 @@ function InventoryTab({ parts, types, showPort }: { parts: PartRow[]; types: Par
         <div className="card no-pad">
           <div className="table-summary row-between">
             <span className="small muted">{rows.length} pièce(s){picked.length ? ` · ${picked.length} sélectionnée(s)` : ''}</span>
-            <button className="btn btn-sm" onClick={() => navigate(`/pieces/etiquettes?ids=${(picked.length ? picked : rows).map((p) => p.id).join(',')}`)}>
-              ⎙ Étiquettes QR ({picked.length || rows.length})
-            </button>
+            <span style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {picked.length > 0 && (
+                <button className="btn btn-sm" onClick={() => navigate(`/pieces/transfert?ids=${picked.map((p) => p.id).join(',')}`)} title="Transférer les pièces sélectionnées (en stock ou en quarantaine) vers un autre drone port">
+                  ⇄ Transférer la sélection ({picked.length})
+                </button>
+              )}
+              <button className="btn btn-sm" onClick={() => navigate(`/pieces/etiquettes?ids=${(picked.length ? picked : rows).map((p) => p.id).join(',')}`)}>
+                ⎙ Étiquettes QR ({picked.length || rows.length})
+              </button>
+            </span>
           </div>
           <div className="table-wrap">
             <table>

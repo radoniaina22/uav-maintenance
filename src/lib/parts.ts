@@ -1,6 +1,18 @@
+import { useEffect, useState } from 'react';
 import type { Level } from './format';
 import { supabase } from './supabase';
 import type { PartEventRow, PartRow, PartStatus, PartType } from './types';
+
+/** Drone ports actifs vers lesquels envoyer des pièces (un pilote ne voit que le sien : passage par une fonction SQL) */
+export function useTransferDestinations() {
+  const [ports, setPorts] = useState<{ id: string; name: string }[] | null>(null);
+  useEffect(() => {
+    let alive = true;
+    supabase.rpc('part_transfer_destinations').then(({ data }) => { if (alive) setPorts((data ?? []) as { id: string; name: string }[]); });
+    return () => { alive = false; };
+  }, []);
+  return ports;
+}
 
 /** Zones cliquables sur la photo du Tango 4 (positions en % de l'image public/tango4.png).
  *  La photo montre le drone vu de face : gauche / droite s'entendent pour un pilote placé

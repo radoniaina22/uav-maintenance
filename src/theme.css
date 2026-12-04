@@ -3208,6 +3208,28 @@ html.is-scrolling .container { pointer-events: none; }
 }
 @media (prefers-reduced-motion: reduce) { .ss-aim, .ss-toast, .ss-sheet, .ss-flow { animation: none; } }
 
+/* transfert groupé : liste des pièces scannées */
+.tr-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; max-height: 46vh; overflow-y: auto; }
+.tr-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 10px; padding: 8px 8px 8px 12px; border-radius: 12px;
+  background: rgba(148, 170, 210, 0.06); border: 1px solid var(--border); animation: tr-in 0.25s var(--ease, ease); }
+.tr-list li.bad { border-color: rgba(245, 184, 61, 0.6); background: rgba(245, 184, 61, 0.08); }
+.tr-list li > div { display: flex; flex-direction: column; min-width: 0; }
+.tr-list li > div .small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tr-code { font: 800 15px/1.2 ui-monospace, "SFMono-Regular", Consolas, monospace; letter-spacing: 0.02em; }
+.tr-meta { display: flex; align-items: center; gap: 8px; }
+.tr-del { width: 32px; height: 32px; border-radius: 50%; border: 0; cursor: pointer; color: inherit; background: rgba(255, 255, 255, 0.06); }
+.tr-del:hover { background: rgba(229, 72, 77, 0.25); }
+.tr-clear { align-self: flex-end; }
+.tr-done { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
+@keyframes tr-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+.tr-page .ss-flow-actions .btn { white-space: normal; line-height: 1.2; }
+@media (max-width: 760px) {
+  .tr-from { display: none; }
+  .tr-list { max-height: none; }
+  .tr-meta .small { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { .tr-list li { animation: none; } }
+
 /* étiquette drone : cadre plein bleu pour la distinguer d'une étiquette pièce */
 .part-label.drone-label { border-style: solid; border-color: #1e5aa8; }
 .part-label.drone-label .part-label-code { color: #1e5aa8; }
