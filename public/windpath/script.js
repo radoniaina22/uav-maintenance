@@ -114,9 +114,14 @@ const FLIGHT_PHASE_REFERENCE = {
 };
 // VTOL lift motors are not seen by the battery current sensor (BAT counts the pusher
 // and avionics only). ESC telemetry of the 18 MAL2.2 logs: ~950 mAh for the VTOL takeoff
-// and ~1,350 mAh for the VTOL landing (a go-around adds ~1,100 mAh). Counted in the
-// battery budget, not in the metered mAh that pilots read on the ground station.
-const VTOL_UNMETERED_MAH = { takeoff: 950, landing: 1350 };
+// and ~1,350 mAh for the VTOL landing (a go-around adds ~1,100 mAh). Measured directly on
+// the 11 MAL3 logs (one current sensor per arm, BATT2 + BATT3 = the 4 lift motors):
+// takeoff 840-950 mAh (mean 890, ~30 s), landing 1,140-2,050 mAh (mean 1,660). Phase
+// durations are the same on both drones (takeoff ~31 s, landing ~63 s); the landing gap
+// is the hover current: ~94 A measured on MAL3 vs ~75 A read by the MAL2.2 ESCs (takeoff
+// ~105 A on both). Kept: the higher mean of each phase over both drones.
+// Counted in the battery budget, not in the metered mAh that pilots read on the ground station.
+const VTOL_UNMETERED_MAH = { takeoff: 950, landing: 1650 };
 // Low-battery failsafe (BATT_LOW_VOLT).
 const LOW_BATTERY_FAILSAFE_V = 38;
 const LANDING_FAILSAFE_WARNING_MARGIN_V = 0.5;
