@@ -129,7 +129,9 @@ button { color: inherit; }
 .energy-field { display: flex; min-width: 0; flex-direction: column; gap: 5px; color: #78859a; font-size: 8px; font-weight: 700; }
 .energy-field small { display: block; margin-top: 2px; color: #9aa5b4; font-size: 7px; font-weight: 500; }
 .energy-input-wrap { display: flex; height: 32px; align-items: center; gap: 4px; padding: 0 7px; color: #8a97a7; background: #fff; border: 1px solid #e6ebf0; border-radius: 6px; font-size: 8px; }
-.energy-input-wrap input { width: 100%; min-width: 0; color: #49576c; background: transparent; border: 0; outline: 0; font-size: 10px; font-weight: 600; }
+.energy-input-wrap input,
+.energy-input-wrap select { width: 100%; min-width: 0; color: #49576c; background: transparent; border: 0; outline: 0; font-size: 10px; font-weight: 600; }
+.energy-input-wrap select { cursor: pointer; font-family: inherit; }
 .energy-summary { display: grid; grid-template-columns: 1fr 1fr; gap: 9px 12px; margin-top: 13px; padding: 11px 0; border-top: 1px solid #edf0f3; border-bottom: 1px solid #edf0f3; }
 .energy-summary > div { display: flex; min-width: 0; flex-direction: column; gap: 3px; }
 .energy-summary span { color: #8b97a7; font-size: 8px; }
@@ -597,7 +599,8 @@ body.panel-resizing[data-resize-axis="row"], body.panel-resizing[data-resize-axi
   .energy-panel { border-bottom: 1px solid #dfe5e9; }
   .energy-inputs { grid-template-columns: 1fr; gap: 2mm; }
   .energy-input-wrap { height: auto; padding: 1mm; color: #34445a; background: #fff; border: 0; }
-  .energy-input-wrap input { color: #17233b; }
+  .energy-input-wrap input,
+  .energy-input-wrap select { color: #17233b; }
   .workspace-area { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; width: auto; height: auto; min-height: 0; gap: 4mm; padding: 0; overflow: visible; background: #fff; }
   .map-stage { display: none !important; }
   .energy-dashboard { grid-column: 1; grid-row: 1; min-height: 0; overflow: visible; padding: 3mm; background: #fff; border: 1px solid #dce3e7; border-radius: 0; box-shadow: none; break-inside: avoid; }
@@ -740,7 +743,8 @@ body.panel-resizing[data-resize-axis="row"], body.panel-resizing[data-resize-axi
   color: #e4ebf3;
   background-color: transparent;
 }
-:root[data-theme="dark"] .energy-input-wrap input {
+:root[data-theme="dark"] .energy-input-wrap input,
+:root[data-theme="dark"] .energy-input-wrap select {
   color: #f3f7fc;
   font-weight: 700;
 }

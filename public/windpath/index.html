@@ -98,6 +98,13 @@
                 <span>Battery capacity</span>
                 <span class="energy-input-wrap"><input id="batteryCapacity" type="number" min="1" step="100" value="60000"><span>mAh</span></span>
               </label>
+              <label class="energy-field" for="batteryType">
+                <span>Battery type <small>voltage curve and landing sag</small></span>
+                <span class="energy-input-wrap"><select id="batteryType">
+                  <option value="33" selected title="2 × 33 Ah · 18 MAL2.2 logs">33 Ah</option>
+                  <option value="30" title="2 × 30 Ah · 11 MAL3 logs">30 Ah</option>
+                </select></span>
+              </label>
               <label class="energy-field" for="departureVoltage">
                 <span>Departure voltage <small>measured before takeoff</small></span>
                 <span class="energy-input-wrap"><input id="departureVoltage" type="number" min="30" max="51" step="0.1" value="49.97"><span>V</span></span>

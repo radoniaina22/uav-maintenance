@@ -215,7 +215,7 @@ const WindpathReport = forwardRef<HTMLElement, { record: WindpathRecord; flight:
           ['Équipage', flight.pilots.join(', ') || '—'],
           ['Points · distance', `${pts.length} pts · ${nf(record.summary.distanceKm, 1)} km`],
           ['Charge', record.payloadKg == null ? '—' : `${nf(record.payloadKg, 2)} kg`],
-          ['Batterie', record.capacityMah == null ? '—' : `${nf(record.capacityMah)} mAh`],
+          ['Batterie', `${record.capacityMah == null ? '—' : `${nf(record.capacityMah)} mAh`}${record.batteryType ? ` · courbe ${record.batteryType} Ah` : ''}`],
           ['Tension de départ', record.departureVoltage == null ? '—' : `${nf(record.departureVoltage, 2)} V`],
           ['Vitesse de croisière', record.cruiseSpeedMs == null ? '—' : `${nf(record.cruiseSpeedMs, 1)} m/s`],
           ['Vent vérifié à', hhmm(record.windCheckedAt)],

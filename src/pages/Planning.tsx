@@ -374,6 +374,7 @@ export default function Planning() {
                     const v = status.landingMinVoltage;
                     return <div className={v < fs ? 'danger' : v < fs + LANDING_VOLTAGE_WARN_MARGIN_V ? 'warn' : ''} title={`Creux de tension du stationnaire VTOL, à comparer au failsafe batterie faible (${fr(fs)} V)`}><dt>Tension mini atterr.</dt><dd>{fr(v)} V</dd></div>;
                   })()}
+                  {status.batteryType && <div title="Courbe de tension utilisée par WindPath (type de batterie du pack)"><dt>Batteries</dt><dd>courbe {status.batteryType} Ah</dd></div>}
                   <div><dt>Durée</dt><dd>{minutes(status.durationMin)}</dd></div>
                   <div className={!status.windChecked || (status.windCheckAgeMin ?? 0) > 60 ? 'warn' : ''}><dt>Vent vérifié</dt><dd>{!status.windChecked ? 'non' : (status.windCheckAgeMin ?? 0) < 1 ? 'à l\'instant' : `il y a ${status.windCheckAgeMin} min`}</dd></div>
                   <div><dt>Valeurs réelles</dt><dd>{status.realCount ?? 0} / {status.waypointCount} pts</dd></div>

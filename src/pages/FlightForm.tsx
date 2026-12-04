@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { estimateRow, FlightNavState, PlanEstimate, PlanningNavState, WindpathRecord } from '../lib/windpath';
+import { estimateRow, FlightNavState, packBatteryType, PlanEstimate, PlanningNavState, WindpathRecord } from '../lib/windpath';
 import { supabase, unwrap } from '../lib/supabase';
 import { useData } from '../lib/useData';
 import { byPort, useApp } from '../lib/app';
@@ -235,6 +235,7 @@ export default function FlightForm() {
     const state: PlanningNavState = {
       prefill: {
         payloadKg: toNum(form.payload_kg), capacityMah, departureVoltage: toNum(form.voltage_start_v),
+        batteryType: packBatteryType(bats.map((b) => b.capacity_mah)),
         takeoff: form.flight_date && form.takeoff_time ? `${form.flight_date}T${form.takeoff_time.slice(0, 5)}` : null,
         center: port?.latitude != null && port.longitude != null ? [Number(port.latitude), Number(port.longitude)] : null,
       },

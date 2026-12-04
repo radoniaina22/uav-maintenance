@@ -7,7 +7,7 @@
  * avec l'application via postMessage (origine vérifiée).
  *
  * Messages reçus (source: 'uav')
- *   prefill { payloadKg, capacityMah, departureVoltage, takeoff: 'AAAA-MM-JJTHH:MM', center: [lat, lon] }
+ *   prefill { payloadKg, capacityMah, batteryType: '30' | '33' | null, departureVoltage, takeoff: 'AAAA-MM-JJTHH:MM', center: [lat, lon] }
  *   request                  → result { data }
  *   loadPlan { id, name, fileName, content } → planLoaded { ok, name, count, error }
  *   exportPlan               → planFile { fileName, content, waypointCount, distanceKm, generated }
@@ -88,6 +88,12 @@
     const applied = [];
     if (setInput(elements.payloadWeight, p.payloadKg, 'change')) applied.push(`colis ${p.payloadKg} kg`);
     if (setInput(elements.batteryCapacity, p.capacityMah, 'input')) applied.push(`capacité ${Math.round(p.capacityMah)} mAh`);
+    // type de batterie (courbe de tension) : celui du pack, sinon la courbe 33 Ah (la plus prudente)
+    if (elements.batteryType && 'batteryType' in p) {
+      const type = typeof BATTERY_PROFILES === 'object' && BATTERY_PROFILES[p.batteryType] ? p.batteryType : (typeof DEFAULT_BATTERY_TYPE === 'string' ? DEFAULT_BATTERY_TYPE : '33');
+      if (elements.batteryType.value !== type) { elements.batteryType.value = type; elements.batteryType.dispatchEvent(new Event('change', { bubbles: true })); }
+      applied.push(p.batteryType && type === p.batteryType ? `batteries ${type} Ah` : `batteries inconnues ou mixtes : courbe ${type} Ah`);
+    }
     if (setInput(elements.departureVoltage, p.departureVoltage, 'input')) applied.push(`tension de départ ${p.departureVoltage} V`);
     if (typeof p.takeoff === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(p.takeoff)) {
       prefilledTakeoffAt = new Date(p.takeoff).getTime();
@@ -137,6 +143,7 @@
       finalVoltage: round(lastFinite(wps, 'estimatedVoltage'), 2),
       landingMinVoltage: round(wps.length ? wps[wps.length - 1].estimatedLandingMinVoltage : null, 2),
       failsafeVoltage: FAILSAFE_V,
+      batteryType: elements.batteryType ? elements.batteryType.value : null,
       durationMin: etas.length > 1 ? round((etas[etas.length - 1] - etas[0]) / 60000, 1) : null,
       payloadKg: finite(Number(elements.payloadWeight.value)) ? Number(elements.payloadWeight.value) : null,
       realCount: wps.filter((w) => finite(w.actualCumulativeMah) || finite(w.actualVoltage)).length,
@@ -275,6 +282,7 @@
       planId,
       takeoffPlanned: elements.takeoffTime.value || null,
       capacityMah: r(Number(elements.batteryCapacity.value)),
+      batteryType: elements.batteryType ? elements.batteryType.value : null,
       departureVoltage: r(Number(elements.departureVoltage.value), 2),
       payloadKg: r(Number(elements.payloadWeight.value), 2),
       cruiseSpeedMs: r(Number(elements.defaultCruiseSpeed.value), 1),
@@ -375,7 +383,7 @@
         v: 1, savedAt: Date.now(), missionName: state.missionName, planId, lastFile,
         waypoints: state.waypoints, lastWindCheckAt: state.lastWindCheckAt, forecasts: state.forecasts,
         inputs: {
-          takeoffTime: elements.takeoffTime.value, batteryCapacity: elements.batteryCapacity.value, departureVoltage: elements.departureVoltage.value,
+          takeoffTime: elements.takeoffTime.value, batteryCapacity: elements.batteryCapacity.value, batteryType: elements.batteryType ? elements.batteryType.value : '', departureVoltage: elements.departureVoltage.value,
           defaultCruiseSpeed: elements.defaultCruiseSpeed.value, payloadWeight: elements.payloadWeight.value,
         },
       };
@@ -1181,7 +1189,7 @@
   const wpLabel = (wp, i) => (typeof waypointNumber === 'function' ? waypointNumber(wp, i) : i);
 
   // libellés courts des réglages (le libellé complet de WindPath reste en info-bulle)
-  const SHORT = { batteryCapacity: 'Capacity', departureVoltage: 'Departure', defaultCruiseSpeed: 'Cruise speed', payloadWeight: 'Payload' };
+  const SHORT = { batteryCapacity: 'Capacity', batteryType: 'Battery type', departureVoltage: 'Departure', defaultCruiseSpeed: 'Cruise speed', payloadWeight: 'Payload' };
   for (const [id, label] of Object.entries(SHORT)) {
     const span = document.querySelector(`label[for="${id}"] > span:first-child`);
     if (span) { span.title = span.textContent.trim().replace(/\s+/g, ' '); span.firstChild.textContent = label; }

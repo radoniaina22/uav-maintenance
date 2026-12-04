@@ -61,6 +61,8 @@ export interface WindpathRecord {
   planId: string | null;
   takeoffPlanned: string | null;
   capacityMah: number | null;
+  /** type de batterie retenu pour la courbe de tension ('30' / '33' Ah), absent des anciens enregistrements */
+  batteryType?: string | null;
   departureVoltage: number | null;
   payloadKg: number | null;
   cruiseSpeedMs: number | null;
@@ -124,6 +126,8 @@ export interface WindpathStatus {
   landingMinVoltage?: number | null;
   /** seuil de failsafe batterie faible du drone (BATT_LOW_VOLT) */
   failsafeVoltage?: number;
+  /** courbe de tension utilisée par WindPath ('30' / '33' Ah) */
+  batteryType?: string | null;
   durationMin: number | null;
   payloadKg: number | null;
   /** points ayant au moins une valeur réelle saisie (mAh cumulés ou tension) */
@@ -145,9 +149,23 @@ export interface PlanFile {
   missionName: string | null;
 }
 
+/** Types de batteries ayant une courbe de tension dans WindPath (capacité nominale d'une batterie, en Ah) */
+export type BatteryType = '30' | '33';
+const BATTERY_TYPES: Record<number, BatteryType> = { 30000: '30', 33000: '33' };
+
+/** Type de batterie d'un pack d'après la capacité nominale de ses batteries ; null si inconnu ou mixte */
+export function packBatteryType(capacities: (number | null | undefined)[]): BatteryType | null {
+  const types = new Set(capacities.map((c) => (c == null ? null : BATTERY_TYPES[Number(c)] ?? null)));
+  if (types.size !== 1) return null;
+  const [type] = [...types];
+  return type ?? null;
+}
+
 export interface WindpathPrefill {
   payloadKg?: number | null;
   capacityMah?: number | null;
+  /** type de batterie du pack ('30' / '33' Ah) ; null = inconnu ou mixte (WindPath prend la courbe 33 Ah) */
+  batteryType?: BatteryType | null;
   departureVoltage?: number | null;
   /** date et heure de décollage prévues, AAAA-MM-JJTHH:MM */
   takeoff?: string | null;

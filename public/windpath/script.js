@@ -117,13 +117,76 @@ const FLIGHT_PHASE_REFERENCE = {
 // and ~1,350 mAh for the VTOL landing (a go-around adds ~1,100 mAh). Counted in the
 // battery budget, not in the metered mAh that pilots read on the ground station.
 const VTOL_UNMETERED_MAH = { takeoff: 950, landing: 1350 };
-// Low-battery failsafe (BATT_LOW_VOLT). During the VTOL landing the hover load sags the
-// pack below the cruise voltage: sag = 1.02 V + 0.0461 V per metered Ah (logs, sd 0.15 V).
+// Low-battery failsafe (BATT_LOW_VOLT).
 const LOW_BATTERY_FAILSAFE_V = 38;
 const LANDING_FAILSAFE_WARNING_MARGIN_V = 0.5;
-const LANDING_SAG = { baseV: 1.02, perAhV: 0.0461 };
-// Resting voltage read after landing, relative to the cruise reference voltage.
-const POST_LANDING_OFFSET_V = -0.43;
+// Voltage behaviour per battery type (two Tattu 12S packs in parallel). Each profile has:
+// - samples: cruise voltage vs metered mAh (50.00 V resting departure, averageCurrentAmps load);
+// - landingSag: hover sag of the VTOL landing below the cruise voltage, baseV + perAhV per metered Ah;
+// - postLandingOffsetV: resting voltage read after landing, relative to the cruise voltage.
+const BATTERY_PROFILES = {
+  "33": {
+    label: "33 Ah (2 × 33 Ah)",
+    source: "18 MAL2.2 logs, Oct-Nov 2026",
+    samples: FLIGHT_REFERENCE.voltageSamples,
+    landingSag: { baseV: 1.02, perAhV: 0.0461 },
+    postLandingOffsetV: -0.43
+  },
+  "30": {
+    label: "30 Ah (2 × 30 Ah)",
+    source: "11 MAL3 logs, 2026",
+    samples: [
+      { usedMah: 0, voltage: 50.00 },
+      { usedMah: 1000, voltage: 49.31 },
+      { usedMah: 2000, voltage: 48.97 },
+      { usedMah: 3000, voltage: 48.84 },
+      { usedMah: 4000, voltage: 48.78 },
+      { usedMah: 5000, voltage: 48.70 },
+      { usedMah: 6000, voltage: 48.59 },
+      { usedMah: 7000, voltage: 48.52 },
+      { usedMah: 8000, voltage: 48.40 },
+      { usedMah: 9000, voltage: 48.18 },
+      { usedMah: 10000, voltage: 47.98 },
+      { usedMah: 11000, voltage: 47.78 },
+      { usedMah: 12000, voltage: 47.53 },
+      { usedMah: 13000, voltage: 47.35 },
+      { usedMah: 14000, voltage: 47.13 },
+      { usedMah: 15000, voltage: 46.95 },
+      { usedMah: 16000, voltage: 46.71 },
+      { usedMah: 17000, voltage: 46.56 },
+      { usedMah: 18000, voltage: 46.34 },
+      { usedMah: 19000, voltage: 46.15 },
+      { usedMah: 20000, voltage: 46.03 },
+      { usedMah: 21000, voltage: 45.78 },
+      { usedMah: 22000, voltage: 45.58 },
+      { usedMah: 23000, voltage: 45.41 },
+      { usedMah: 24000, voltage: 45.22 },
+      { usedMah: 25000, voltage: 45.07 },
+      { usedMah: 26000, voltage: 44.86 },
+      { usedMah: 27000, voltage: 44.71 },
+      { usedMah: 28000, voltage: 44.45 },
+      { usedMah: 29000, voltage: 44.24 },
+      { usedMah: 30000, voltage: 44.05 },
+      { usedMah: 31000, voltage: 43.88 },
+      { usedMah: 32000, voltage: 43.72 },
+      { usedMah: 33000, voltage: 43.52 },
+      { usedMah: 34000, voltage: 43.35 },
+      { usedMah: 35000, voltage: 43.22 },
+      { usedMah: 36000, voltage: 43.06 },
+      { usedMah: 37000, voltage: 42.91 },
+      { usedMah: 38000, voltage: 42.74 },
+      { usedMah: 39000, voltage: 42.54 }
+    ],
+    landingSag: { baseV: 1.40, perAhV: 0.0152 },
+    postLandingOffsetV: -0.23
+  }
+};
+// Unknown or mixed packs use the 33 Ah profile, which predicts the lowest voltages.
+const DEFAULT_BATTERY_TYPE = "33";
+
+function activeBatteryProfile() {
+  return BATTERY_PROFILES[elements.batteryType?.value] || BATTERY_PROFILES[DEFAULT_BATTERY_TYPE];
+}
 const EMPTY_CRUISE_CURRENT_AMPS = FLIGHT_REFERENCE.emptyCruiseCurrentAmps;
 const LOADED_CRUISE_CURRENT_AMPS = FLIGHT_REFERENCE.loadedCruiseCurrentAmps;
 
@@ -138,7 +201,8 @@ function batteryBudgetMah(estimatedMah) {
 }
 
 function landingVoltageSag(usedMah) {
-  return LANDING_SAG.baseV + LANDING_SAG.perAhV * Math.max(0, usedMah) / 1000;
+  const sag = activeBatteryProfile().landingSag;
+  return sag.baseV + sag.perAhV * Math.max(0, usedMah) / 1000;
 }
 
 function currentForPayload(payloadKg) {
@@ -187,6 +251,7 @@ const elements = {
   takeoffTime: document.getElementById("takeoffTime"),
   themeToggle: document.getElementById("themeToggle"),
   batteryCapacity: document.getElementById("batteryCapacity"),
+  batteryType: document.getElementById("batteryType"),
   capacityBadge: document.getElementById("capacityBadge"),
   defaultCruiseSpeed: document.getElementById("defaultCruiseSpeed"),
   departureVoltage: document.getElementById("departureVoltage"),
@@ -1110,7 +1175,7 @@ function updateWaypointEstimates(forecasts) {
 }
 
 function voltageForUsedMah(usedMah, departureVoltage, currentAmps) {
-  const samples = FLIGHT_REFERENCE.voltageSamples;
+  const samples = activeBatteryProfile().samples;
   let referenceVoltage;
   if (usedMah <= samples[0].usedMah) {
     referenceVoltage = samples[0].voltage;
@@ -1227,9 +1292,9 @@ function updateEnergyEstimates() {
     if (isFinalWaypoint) {
       // Final point: resting voltage after landing (measured offset from the cruise reference).
       waypoint.estimatedVoltage = Number.isFinite(voltageEstimate.voltage)
-        ? voltageEstimate.voltage + POST_LANDING_OFFSET_V
+        ? voltageEstimate.voltage + activeBatteryProfile().postLandingOffsetV
         : null;
-      waypoint.estimatedVoltageLoadAdjustmentV = POST_LANDING_OFFSET_V;
+      waypoint.estimatedVoltageLoadAdjustmentV = activeBatteryProfile().postLandingOffsetV;
       // Lowest voltage of the VTOL landing: cruise voltage when the landing starts minus the hover sag.
       const landingStartMah = cumulativeMah - landingMah;
       const landingStart = voltageForUsedMah(
@@ -1428,9 +1493,10 @@ function updateEnergySummary() {
   if (Number.isFinite(actualTotal) && Number.isFinite(capacityMah) && capacityMah > 0 && actualTotal > capacityMah) {
     warnings.push("Real cumulative battery use exceeds the configured battery capacity.");
   }
-  const lastVoltageSample = FLIGHT_REFERENCE.voltageSamples[FLIGHT_REFERENCE.voltageSamples.length - 1];
+  const batteryProfile = activeBatteryProfile();
+  const lastVoltageSample = batteryProfile.samples[batteryProfile.samples.length - 1];
   if (finalWaypoint && finalWaypoint.cumulativeEstimatedMah > lastVoltageSample.usedMah) {
-    warnings.push(`This estimate extends beyond the measured flight logs (${lastVoltageSample.usedMah.toLocaleString()} mAh); the voltage curve is extrapolated.`);
+    warnings.push(`This estimate extends beyond the measured ${batteryProfile.label} flight logs (${lastVoltageSample.usedMah.toLocaleString()} mAh); the voltage curve is extrapolated.`);
   }
   if (state.waypoints.some(hasDropPoint)) {
     warnings.push("Payload is modeled as onboard through the drop point, then exactly 0 kg on every subsequent leg.");
@@ -3113,6 +3179,10 @@ elements.defaultCruiseSpeed.addEventListener("change", () => {
   }
   setMessage("");
   refreshMissionEstimates();
+});
+elements.batteryType.addEventListener("change", () => {
+  updateEnergyEstimates();
+  renderWaypoints();
 });
 elements.payloadWeight.addEventListener("change", () => {
   const payloadKg = Number(elements.payloadWeight.value);
