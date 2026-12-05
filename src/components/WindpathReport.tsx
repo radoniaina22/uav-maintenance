@@ -180,6 +180,8 @@ const WindpathReport = forwardRef<HTMLElement, { record: WindpathRecord; flight:
   const durEst = first?.eta != null && last?.eta != null ? (last.eta - first.eta) / 60000 : null;
   const durReal = first?.pass != null && last?.pass != null ? (last.pass - first.pass) / 60000 : null;
   const hasAuto = pts.some((p) => p.passAuto || p.mahAuto || p.vAuto);
+  /** vent mesuré par le drone (missions enregistrées par l'application GCS) */
+  const hasMeasured = pts.some((p) => p.measuredWindMs != null);
   const [y, m, d] = flight.flightDate.split('-');
 
   const rows: { label: string; est: React.ReactNode; real: React.ReactNode; gap: React.ReactNode }[] = [
@@ -245,7 +247,7 @@ const WindpathReport = forwardRef<HTMLElement, { record: WindpathRecord; flight:
         <table className="crm-table wp-points">
           <thead>
             <tr>
-              <th>Pt</th><th>Phase</th><th className="num">Alt.</th><th className="num">Vent</th><th className="num">ETA</th><th className="num">Passage</th>
+              <th>Pt</th><th>Phase</th><th className="num">Alt.</th><th className="num">{hasMeasured ? 'Vent prévu / mesuré' : 'Vent'}</th><th className="num">ETA</th><th className="num">Passage</th>
               <th className="num">Écart</th><th className="num">mAh prévu</th><th className="num">mAh réel</th><th className="num">Écart</th><th className="num">V prévu</th><th className="num">V réel</th>
             </tr>
           </thead>
@@ -257,7 +259,10 @@ const WindpathReport = forwardRef<HTMLElement, { record: WindpathRecord; flight:
                   <td><b>{p.n}</b></td>
                   <td>{p.phases.map((ph) => PHASE_FR[ph] ?? ph).join(', ') || (i === 0 ? 'Départ' : '—')}</td>
                   <td className="num">{p.alt == null ? '—' : `${nf(p.alt)} m`}</td>
-                  <td className="num">{p.windMs == null ? '—' : `${nf(p.windMs, 1)} m/s · ${nf(p.windDir)}°`}</td>
+                  <td className="num">
+                    {p.windMs == null ? '—' : `${nf(p.windMs, 1)} m/s · ${nf(p.windDir)}°`}
+                    {hasMeasured && <><br /><span className="crm-muted">{p.measuredWindMs == null ? '—' : `${nf(p.measuredWindMs, 1)} m/s${p.measuredWindDir != null ? ` · ${nf(p.measuredWindDir)}°` : ''}`}</span></>}
+                  </td>
                   <td className="num">{hhmm(p.eta)}</td>
                   <td className="num">{hhmmss(p.pass)}<Auto on={p.passAuto} /></td>
                   <td className="num">{p.pass != null && p.eta != null ? gapMin(p.pass - p.eta) : '—'}</td>
@@ -271,6 +276,12 @@ const WindpathReport = forwardRef<HTMLElement, { record: WindpathRecord; flight:
             })}
           </tbody>
         </table>
+        {(hasMeasured || record.source === 'gcs') && (
+          <p className="crm-muted wp-legend">
+            {record.source === 'gcs' ? "Passages, mAh et tensions relevés automatiquement dans le tlog (application GCS) ; mAh depuis l'armement. " : ''}
+            {hasMeasured ? 'Vent mesuré (2e ligne, en gris) : moyenne du vent estimé par le drone sur le tronçon qui arrive au point, à comparer à la prévision.' : ''}
+          </p>
+        )}
       </Box>
 
       <Box title="5 · Consommation et tension">

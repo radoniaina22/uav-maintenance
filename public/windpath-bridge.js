@@ -2518,7 +2518,7 @@
       const signal = age < 15 ? 'ok' : age < 60 ? 'late' : 'lost';
       const eta = f.next_eta ? hhmm(Date.parse(f.next_eta)) : null;
       const delay = f.delay_s != null && Math.abs(f.delay_s) >= 30 ? `${f.delay_s > 0 ? '+' : '−'}${fmtDur(f.delay_s * 1000)}` : f.delay_s != null ? 'à l\'heure' : '';
-      const line2 = f.status === 'sol' ? 'au sol' : f.status === 'arrive' ? 'arrivé' : [f.phase, finite(f.altitude_m) ? `${f.altitude_m} m` : null, f.ground_speed_ms != null ? `${f.ground_speed_ms} m/s` : null].filter(Boolean).join(' · ');
+      const line2 = f.status === 'sol' ? 'au sol' : f.status === 'arrive' ? 'arrivé' : [f.source === 'gps' ? 'GPS' : null, f.phase, finite(f.altitude_m) ? `${f.altitude_m} m` : null, f.ground_speed_ms != null ? `${f.ground_speed_ms} m/s` : null].filter(Boolean).join(' · ');
       const line3 = f.status === 'vol' ? [f.next_label && eta ? `${f.next_label} · ETA ${eta}` : null, delay].filter(Boolean).join(' · ') : '';
       const html = `<div class="uav-tf ${t.level} ${f.status}"><span class="uav-tf-sym"><svg viewBox="0 0 24 24" style="transform:rotate(${finite(f.heading_deg) ? f.heading_deg : 0}deg)"><path d="m12 2 3 11 6 4v3l-7-2-2 4-2-4-7 2v-3l6-4 3-11Z"/></svg></span>`
         + `<span class="uav-tf-card"><b><i class="sig ${signal}" title="${signal === 'ok' ? 'Position à jour' : signal === 'late' ? 'Mise à jour il y a plus de 15 s' : 'Signal perdu'}"></i>${esc(f.drone_code)}<small>${esc(f.pilot_name || '')}</small></b>`

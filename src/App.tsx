@@ -17,6 +17,7 @@ const Statistics = lazyPage(() => import('./pages/Statistics'));
 const MonthlyReports = lazyPage(() => import('./pages/MonthlyReports'));
 const Alerts = lazyPage(() => import('./pages/Alerts'));
 const Planning = lazyPage(() => import('./pages/Planning'));
+const Pilotage = lazyPage(() => import('./pages/Pilotage'));
 const Drones = lazyPage(() => import('./pages/Drones'));
 const DroneDetail = lazyPage(() => import('./pages/DroneDetail'));
 const Batteries = lazyPage(() => import('./pages/Batteries'));
@@ -89,6 +90,7 @@ export default function App() {
           <Route path="classement" element={<Ranking />} />
           <Route path="consommation" element={<Consumption />} />
           <Route path="planification" element={<Planning />} />
+          <Route path="pilotage" element={<Pilotage />} />
           <Route path="rapports" element={<Reports />} />
           <Route path="alertes" element={<Alerts />} />
           <Route path="drones" element={<Drones />} />

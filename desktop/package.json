@@ -1,0 +1,72 @@
+{
+  "name": "uav-maintenance-gcs",
+  "productName": "UAV Maintenance GCS",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Application Windows du laptop GCS : suivi automatique du vol à partir du tlog de Mission Planner",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis",
+    "release": "node release.mjs"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
+  },
+  "author": "UNFPA Madagascar",
+  "build": {
+    "appId": "org.unfpa.uav-maintenance.gcs",
+    "productName": "UAV Maintenance GCS",
+    "artifactName": "UAV-Maintenance-GCS-Setup-${version}.${ext}",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "package.json",
+      "web/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "tts",
+        "to": "tts",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "UAV Maintenance GCS",
+      "installerLanguages": [
+        "fr_FR"
+      ],
+      "language": "1036"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "radoniaina22",
+        "repo": "uav-maintenance",
+        "releaseType": "release"
+      }
+    ]
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  }
+}

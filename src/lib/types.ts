@@ -213,6 +213,9 @@ export interface Drone {
   visit_interval_hours: number;
   status: DroneStatus;
   notes: string | null;
+  /** carte de vol (« CubeOrangePlus … ») associée par l'application GCS */
+  autopilot_uid: string | null;
+  mavlink_sysid: number | null;
 }
 
 export interface DroneStatusRow extends Drone {
@@ -385,6 +388,9 @@ export interface Flight {
   status: FlightStatus;
   closed_at: string | null;
   closed_by: string | null;
+  /** table flights seulement (absent de v_flights) : saisie manuelle ou application GCS */
+  source?: 'manuel' | 'tlog';
+  tlog_key?: string | null;
 }
 
 export interface FlightRow extends Flight {
@@ -525,6 +531,10 @@ export interface LiveFlight {
   /** [[lat, lon, altitude], ...] */
   route: [number, number, number | null][] | null;
   drop_index: number | null;
+  /** windpath = position recalée sur le plan (Planification), gps = position réelle (application GCS) */
+  source: 'windpath' | 'gps';
+  /** énergie restante projetée à l'atterrissage (% du pack), application GCS */
+  battery_pct: number | null;
   updated_at: string;
 }
 

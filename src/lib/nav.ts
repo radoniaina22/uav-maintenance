@@ -11,6 +11,7 @@ export const NAV_SECTIONS: NavSection[] = [
       { to: '/', label: 'Tableau de bord', icon: 'dashboard', end: true, keywords: 'accueil alertes' },
       { to: '/vols', label: 'Vols', icon: 'flight', keywords: 'livraison journal' },
       { to: '/planification', label: 'Planification', icon: 'wind', keywords: 'windpath vent météo mission waypoints' },
+      { to: '/pilotage', label: 'Pilotage', icon: 'flight', keywords: 'tlog mission planner télémétrie direct gcs phases tension consommation rejeu' },
       { to: '/carnet', label: 'Carnet de vol', icon: 'book', keywords: 'heures pilote' },
       { to: '/classement', label: 'Classement', icon: 'trophy', keywords: 'podium rang heures de vol palier meilleur pilote drone flotte nombre de vols' },
       { to: '/statistiques', label: 'Statistiques', icon: 'stats', keywords: 'graphiques indicateurs export' },

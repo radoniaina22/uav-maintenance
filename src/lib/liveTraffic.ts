@@ -34,6 +34,10 @@ export function useLiveTraffic({ portId, droneId, dronePortId, droneCode, userId
   const [hasMission, setHasMission] = useState(false);
   const busy = useRef(false);
   const lastLive = useRef<WindpathLive | null>(null);
+  const ownRow = useRef<LiveFlight | null>(null);
+  ownRow.current = flights[userId] ?? null;
+  /** l'application GCS de ce compte partage la position GPS du drone : elle a la priorité */
+  const gpsActive = () => ownRow.current?.source === 'gps' && Date.now() - Date.parse(ownRow.current.updated_at) < 30000;
   const arrivedAt = useRef<number | null>(null);
 
   // vols en cours : chargement puis temps réel
@@ -57,7 +61,7 @@ export function useLiveTraffic({ portId, droneId, dronePortId, droneCode, userId
   }, [portId]);
 
   const removeOwn = useCallback(async () => {
-    await supabase.from('live_flights').delete().eq('user_id', userId);
+    await supabase.from('live_flights').delete().eq('user_id', userId).eq('source', 'windpath');
     setShared(false);
   }, [userId]);
 
@@ -65,14 +69,14 @@ export function useLiveTraffic({ portId, droneId, dronePortId, droneCode, userId
   const share = useCallback(async (live: WindpathLive | null) => {
     lastLive.current = live;
     setHasMission(Boolean(live));
-    if (!droneId || !dronePortId || busy.current) return;
+    if (!droneId || !dronePortId || busy.current || gpsActive()) return;
     busy.current = true;
     try {
       if (live?.status === 'arrive') arrivedAt.current ??= Date.now();
       else arrivedAt.current = null;
       if (!live || (arrivedAt.current && Date.now() - arrivedAt.current > ARRIVED_KEEP_MS)) { await removeOwn(); return; }
       const { error } = await supabase.from('live_flights')
-        .upsert({ user_id: userId, drone_id: droneId, drone_port_id: dronePortId, ...live }, { onConflict: 'user_id' });
+        .upsert({ ...live, user_id: userId, drone_id: droneId, drone_port_id: dronePortId, source: 'windpath', battery_pct: null }, { onConflict: 'user_id' });
       if (error) { setShared(false); setShareError(`Position non partagée : ${error.message}`); }
       else { setShared(true); setShareError(null); }
     } finally {
@@ -103,4 +107,70 @@ export function useLiveTraffic({ portId, droneId, dronePortId, droneCode, userId
 
   const others = Object.values(flights).filter((f) => f.user_id !== userId && Date.now() - Date.parse(f.updated_at) < STALE_MS);
   return { share, sharing: shared && !reason, reason, others };
+}
+
+/** État du vol envoyé par l'application GCS (position GPS réelle du drone) */
+export interface GpsLive {
+  status: 'sol' | 'vol' | 'arrive';
+  lat: number | null;
+  lon: number | null;
+  altitude_m: number | null;
+  heading_deg: number | null;
+  ground_speed_ms: number | null;
+  phase: string | null;
+  next_label: string | null;
+  next_eta: string | null;
+  delay_s: number | null;
+  takeoff_at: string | null;
+  landing_eta: string | null;
+  mission_name: string | null;
+  route: [number, number, number | null][] | null;
+  drop_index: number | null;
+  battery_pct: number | null;
+}
+
+/**
+ * Application GCS : partage la position GPS du drone avec le drone port (table live_flights, source 'gps'),
+ * toutes les 5 s tant que `live` est fourni ; la ligne est retirée 2 min après l'atterrissage ou à l'arrêt.
+ * Elle remplace celle de la page Planification du même compte pendant le vol.
+ */
+export function useGpsShare({ enabled, userId, droneId, dronePortId, live }: {
+  enabled: boolean; userId: string; droneId: string; dronePortId: string | null; live: GpsLive | null;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  const [sharing, setSharing] = useState(false);
+  const latest = useRef<GpsLive | null>(live);
+  latest.current = live;
+  const arrivedAt = useRef<number | null>(null);
+  const active = enabled && !!droneId && !!dronePortId;
+
+  useEffect(() => {
+    if (!active) return;
+    let busy = false, alive = true;
+    const remove = async () => {
+      await supabase.from('live_flights').delete().eq('user_id', userId).eq('source', 'gps');
+      if (alive) setSharing(false);
+    };
+    const tick = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        const l = latest.current;
+        if (l?.status === 'arrive') arrivedAt.current ??= Date.now(); else arrivedAt.current = null;
+        if (!l || (arrivedAt.current && Date.now() - arrivedAt.current > ARRIVED_KEEP_MS)) { await remove(); return; }
+        const { error: e } = await supabase.from('live_flights')
+          .upsert({ user_id: userId, drone_id: droneId, drone_port_id: dronePortId, source: 'gps', ...l }, { onConflict: 'user_id' });
+        if (!alive) return;
+        setError(e ? `Position non partagée : ${e.message}` : null);
+        setSharing(!e);
+      } finally {
+        busy = false;
+      }
+    };
+    void tick();
+    const t = window.setInterval(() => void tick(), 5000);
+    return () => { alive = false; window.clearInterval(t); void remove(); };
+  }, [active, userId, droneId, dronePortId]);
+
+  return { sharing: active && sharing, error: active ? error : null };
 }

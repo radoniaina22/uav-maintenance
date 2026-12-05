@@ -17,3 +17,17 @@ backups/
 
 # Notes personnelles
 Info RDN.txt
+
+# Données terrain (tlogs, logs) : jamais dans le dépôt public
+non-public data/
+
+# Copie du site embarquée dans l'installeur de l'application Windows (générée)
+desktop/web/
+
+# Moteur de voix Piper et voix françaises (téléchargés par npm run gcs:piper)
+desktop/tts/
+
+# Réglages de la copie du site embarquée dans l'appli Windows (base en ligne, clé publique)
+.env.gcs
+# Installeur de l'appli Windows (généré)
+desktop/dist/

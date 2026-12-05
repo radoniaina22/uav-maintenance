@@ -1,0 +1,1192 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { supabase, unwrap } from '../lib/supabase';
+import { byPort, useApp } from '../lib/app';
+import { useData } from '../lib/useData';
+import type { Drone, QrfCause } from '../lib/types';
+import { PHASE_LABELS, findDropPoint } from '../lib/tlog/flight';
+import { legWinds, planEstimate, tlogKey, useSaveQueue } from '../lib/gcsFlights';
+import { useGpsShare } from '../lib/liveTraffic';
+import type { GpsLive } from '../lib/liveTraffic';
+import { PreflightList, checksLevel, preflightChecks } from '../components/cockpit/Preflight';
+import { FlightTracker } from '../lib/tlog/flight';
+import type { FlightEvent, FlightSummary, PhaseId } from '../lib/tlog/flight';
+import { ReplaySource, gcsBridge, startLive } from '../lib/tlog/source';
+import type { GcsUpdate, PacketSink } from '../lib/tlog/source';
+import { flightWarnings, mgTime, toFlightFields } from '../lib/tlog/flightFields';
+import { DEVIATION_DANGER_PCT, DEVIATION_WARN_PCT, LANDING_V_WARN_MARGIN, MARGIN_WARN_PCT, compareFlight } from '../lib/tlog/compare';
+import type { Comparison } from '../lib/tlog/compare';
+import { WindpathEngine, missionSignature } from '../lib/windpathEngine';
+import type { WindpathEstimate } from '../lib/windpathEngine';
+import { cardinal } from '../lib/format';
+import {
+  BudgetBar, CK, ChartLegend, CockpitChart, CurrentTape, DeviationTape, EnergyRing, Panel, Readout, VoltageTape, levelColor, num,
+} from '../components/cockpit/instruments';
+import type { CkLevel } from '../components/cockpit/instruments';
+import {
+  PrepForm, defaultPrep, flightKey, loadPrepRefs, packEnergy, prepProblems, prepSummary, saveTlogFlight, savedFlightId, useSavedFlight,
+} from '../components/cockpit/FlightPrep';
+import type { Prep, PrepRefs } from '../components/cockpit/FlightPrep';
+import { PIPER_VOICES, onSpeaking, setVoiceSettings, speak, stopSpeaking, usePiperVoices, useVoiceSettings, voiceEngine } from '../lib/voice';
+import '../components/cockpit/cockpit.css';
+
+/** Seuil du failsafe batterie (BATT_LOW_VOLT), identique à WindPath (LOW_BATTERY_FAILSAFE_V) */
+const FAILSAFE_V = 38;
+const DRONE_MAP_KEY = 'uav.gcs.drones';
+const SPEEDS = [1, 10, 30, 100, Infinity];
+/** au-delà, la liaison est signalée perdue (le drone envoie plusieurs paquets par seconde) */
+const LINK_LOST_S = 5;
+
+const hm = (t: number | null | undefined) => (t == null ? '--:--' : mgTime(t).slice(0, 5));
+const hms = (t: number | null | undefined) => (t == null ? '--:--:--' : mgTime(t));
+const chrono = (ms: number | null) => {
+  if (ms == null || ms < 0) return '--:--';
+  const s = Math.floor(ms / 1000);
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}` : `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+};
+const signed = (v: number, d = 0) => {
+  const r = Number(Math.abs(v).toFixed(d));
+  return `${r === 0 ? '' : v > 0 ? '+' : '−'}${num(r, d)}`;
+};
+const delayText = (s: number | null) => {
+  if (s == null) return '—';
+  if (Math.abs(s) < 30) return "À L'HEURE";
+  const m = Math.round(Math.abs(s) / 60);
+  return `${m} MIN ${s > 0 ? 'DE RETARD' : "D'AVANCE"}`;
+};
+
+function readDroneMap(): Record<string, string> {
+  try { return JSON.parse(localStorage.getItem(DRONE_MAP_KEY) ?? '{}'); } catch { return {}; }
+}
+
+/** une estimation calculée pour une date passée (rejeu) utilise la prévision du jour : même heure, aujourd'hui */
+function todayAt(t: number): number {
+  const d = new Date(t);
+  const now = new Date();
+  now.setHours(d.getHours(), d.getMinutes(), 0, 0);
+  return now.getTime();
+}
+
+const STEPS: { id: PhaseId | 'largage'; label: string }[] = [
+  { id: 'sol', label: 'Sol' },
+  { id: 'decollage', label: 'Décollage' },
+  { id: 'croisiere', label: 'Croisière' },
+  { id: 'largage', label: 'Largage' },
+  { id: 'retour', label: 'Retour' },
+  { id: 'atterrissage', label: 'Atterrissage' },
+  { id: 'pose', label: 'Posé' },
+];
+
+
+type EstState =
+  | { status: 'idle' }
+  | { status: 'calcul'; key: string }
+  | { status: 'ok'; key: string; est: WindpathEstimate; atTakeoff: boolean }
+  | { status: 'erreur'; key: string; message: string };
+
+const devLevel = (d: number | null): CkLevel | null => (d == null ? null : d > DEVIATION_DANGER_PCT ? 'danger' : d > DEVIATION_WARN_PCT ? 'warn' : 'ok');
+
+export default function Pilotage() {
+  const { portFilter, pilot: myPilot, session } = useApp();
+  const navigate = useNavigate();
+  const drones = useData(async () => unwrap(await byPort(supabase.from('drones').select('*'), portFilter).order('code')) as Drone[], [portFilter]);
+  const bridge = gcsBridge();
+  const [mode, setMode] = useState<'direct' | 'rejeu'>(bridge ? 'direct' : 'rejeu');
+  const tracker = useRef(new FlightTracker());
+  const events = useRef<FlightEvent[]>([]);
+  const files = useRef<string[]>([]);
+  const replay = useRef<ReplaySource | null>(null);
+  const engine = useRef<WindpathEngine | null>(null);
+  const [, setTick] = useState(0);
+  const [status, setStatus] = useState<{ state: string; message: string } | null>(null);
+  const [logDir, setLogDir] = useState<string | null>(null);
+  const [droneMap, setDroneMap] = useState(readDroneMap);
+  const [error, setError] = useState<string | null>(null);
+  const [estimate, setEstimate] = useState<EstState>({ status: 'idle' });
+  const [fullscreen, setFullscreen] = useState(false);
+  const [showTable, setShowTable] = useState(false);
+  const [showPrep, setShowPrep] = useState(false);
+  /** préparation en cours d'édition, et celle validée (utilisée pour l'estimation et l'enregistrement) */
+  const [prep, setPrep] = useState<Prep | null>(null);
+  const [applied, setApplied] = useState<Prep | null>(null);
+  const [validated, setValidated] = useState(false);
+  /** vol posé non enregistré que le pilote a mis de côté pour préparer le suivant (heure de décollage) */
+  const [skippedFlight, setSkippedFlight] = useState('');
+  /** mode essai choisi par le pilote (null = automatique : simulateur détecté) */
+  const [testOverride, setTestOverride] = useState<boolean | null>(null);
+  const [linkError, setLinkError] = useState<string | null>(null);
+  const [sessionChoice, setSessionChoice] = useState('');
+  const prepFor = useRef('');
+  const refresh = useCallback(() => setTick((t) => t + 1), []);
+
+  const announced = useRef(new Map<string, { level: 'warn' | 'danger'; at: number; clearedAt: number | null; dangerAt: number | null }>());
+  const allClear = useRef<{ pending: boolean; since: number | null }>({ pending: false, since: null });
+  const reset = useCallback(() => {
+    announced.current.clear();
+    allClear.current = { pending: false, since: null };
+    events.current = [];
+    files.current = [];
+    setEstimate({ status: 'idle' });
+    setValidated(false);
+    setSkippedFlight('');
+    setTestOverride(null);
+    setLinkError(null);
+    setSessionChoice('');
+    prepFor.current = '';
+    tracker.current = new FlightTracker({
+      onEvent: (e) => {
+        events.current.push(e);
+        if (events.current.length > 300) events.current.splice(0, events.current.length - 300);
+      },
+    });
+  }, []);
+
+  const sink = useMemo<PacketSink>(() => ({
+    file: (name) => { files.current.push(name); },
+    packet: (p) => tracker.current.push(p),
+  }), []);
+
+  useEffect(() => {
+    const id = setInterval(refresh, 500);
+    return () => clearInterval(id);
+  }, [refresh]);
+
+  // le cockpit occupe toute la fenêtre : pas de défilement de la page derrière
+  useEffect(() => {
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onFs = () => setFullscreen(!!document.fullscreenElement);
+    document.addEventListener('fullscreenchange', onFs);
+    return () => { document.body.style.overflow = prev; document.removeEventListener('fullscreenchange', onFs); };
+  }, []);
+
+  useEffect(() => {
+    if (mode !== 'direct' || !bridge) return;
+    reset();
+    void bridge.getConfig().then((c) => setLogDir(c.logDir ?? c.defaultLogDir));
+    return startLive(bridge, sink, setStatus);
+  }, [mode, bridge, reset, sink]);
+
+  useEffect(() => () => { replay.current?.stop(); engine.current?.dispose(); }, []);
+
+  const startReplay = (list: FileList | null) => {
+    if (!list?.length) return;
+    replay.current?.stop();
+    reset();
+    const r = new ReplaySource(Array.from(list), sink, refresh);
+    r.speed = replay.current?.speed ?? 30;
+    replay.current = r;
+    r.play();
+  };
+
+  const chooseDir = async () => {
+    if (!bridge) return;
+    try {
+      const d = await bridge.chooseLogDir();
+      if (d) { setLogDir(d); reset(); await bridge.stop(); await bridge.watch(); }
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+  };
+
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement) void document.exitFullscreen();
+    else void document.documentElement.requestFullscreen?.().catch(() => undefined);
+  };
+
+  const t = tracker.current;
+  const live = t.current();
+  const lastFlight: FlightSummary | null = t.flights[t.flights.length - 1] ?? null;
+  const r = replay.current;
+  const wallNow = mode === 'rejeu' ? (r?.simTime ?? t.wallTime()) : Date.now();
+
+  // mode essai : simulateur détecté (ou choisi) → rien n'est écrit en base (vol, association, position partagée)
+  const autoTest = t.simulated || t.boardMissing;
+  const testMode = testOverride ?? autoTest;
+
+  // association drone ↔ autopilote : en base (carte de vol, sinon sysid), sinon choix mémorisé sur ce poste, sinon nom
+  const keyUid = t.boardUid ? `uid:${t.boardUid}` : null;
+  const keySys = t.sysid !== null ? `sysid:${t.sysid}` : null;
+  const byBoard = t.boardUid ? drones.data?.find((d) => d.autopilot_uid === t.boardUid) ?? null : null;
+  const bySysid = !testMode && t.sysid !== null && !t.boardUid ? drones.data?.find((d) => d.mavlink_sysid === t.sysid) ?? null : null;
+  const guessed = useMemo(() => {
+    if (t.sysid === null || !drones.data || testMode) return null;
+    const re = new RegExp(`^MAL${t.sysid}(\D|$)`, 'i');
+    return drones.data.find((d) => re.test(d.code))?.id ?? null;
+  }, [t.sysid, drones.data, testMode]);
+  const localChoice = (keyUid && droneMap[keyUid]) || (keySys && droneMap[keySys]) || '';
+  // choix fait pendant cette session, puis la base (carte de vol), puis l'ancien choix gardé sur ce poste
+  const droneId = sessionChoice || byBoard?.id || localChoice || bySysid?.id || guessed || '';
+  const drone = drones.data?.find((d) => d.id === droneId) ?? null;
+  /** carte de vol reconnue (true), différente de celle enregistrée pour ce drone (false), inconnue (null) */
+  const boardKnown = drone && t.boardUid ? (drone.autopilot_uid ? drone.autopilot_uid === t.boardUid : null) : null;
+  const linkAutopilot = useCallback(async (id: string) => {
+    if (!id || !t.boardUid || testMode) return;
+    const { error: e } = await supabase.rpc('link_autopilot', { p_drone: id, p_uid: t.boardUid, p_sysid: t.sysid });
+    setLinkError(e ? `Association drone / carte de vol non enregistrée en base : ${e.message}` : null);
+    if (!e) void drones.reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [t.boardUid, t.sysid, testMode]);
+  const setDrone = (id: string) => {
+    const next = { ...droneMap };
+    if (keyUid) next[keyUid] = id;
+    if (keySys) next[keySys] = id;
+    setDroneMap(next);
+    try { localStorage.setItem(DRONE_MAP_KEY, JSON.stringify(next)); } catch { /* stockage indisponible */ }
+    setSessionChoice(id);
+    void linkAutopilot(id);
+  };
+  // choix fait avant que l'association soit gardée en base (ancienne version) : reporté une fois en base
+  useEffect(() => {
+    if (localChoice && drone && t.boardUid && !testMode && drone.autopilot_uid !== t.boardUid && !byBoard) void linkAutopilot(localChoice);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [localChoice, drone?.autopilot_uid, t.boardUid, testMode]);
+
+  // Au sol après un vol, un nouveau plan lu ouvre la préparation du vol suivant : tout de suite si le vol posé est
+  // enregistré, sinon quand le pilote passe au suivant (le bilan non enregistré ne disparaît pas tout seul).
+  const lastKey = lastFlight ? String(lastFlight.takeoffAt ?? lastFlight.armedAt) : '';
+  const newPlan = !live && !!lastFlight && !!t.missionItems?.length && missionSignature(t.missionItems) !== missionSignature(lastFlight.mission);
+  const lastSaved = !!(drone && lastFlight && savedFlightId(flightKey(drone.id, lastFlight)));
+  const nextFlight = newPlan && (lastSaved || skippedFlight === lastKey);
+  const flight: FlightSummary | null = live ?? (nextFlight ? null : lastFlight);
+  /** rang du vol affiché (stable de la préparation au bilan) : change quand on passe au vol suivant */
+  const slot = t.flights.length - (!live && flight ? 1 : 0);
+
+  // préparation du vol : listes du drone port et valeurs proposées (mission, dernier vol, compte connecté)
+  const refs = useData<PrepRefs | null>(async () => (drone ? loadPrepRefs(drone) : null), [drone?.id]);
+  const missionForPrep = live?.mission ?? flight?.mission ?? t.missionItems;
+  const prepKey = refs.data && drone ? `${drone.id}|${slot}|${missionSignature(missionForPrep)}` : '';
+  useEffect(() => {
+    if (!prepKey || !refs.data || prepKey === prepFor.current) return;
+    // nouvelle mission, autre drone ou vol suivant : nouvelles propositions, sauf si le pilote a déjà validé pour ce vol
+    const sameFlight = prepFor.current.split('|').slice(0, 2).join('|') === `${drone?.id}|${slot}`;
+    if (validated && sameFlight) { prepFor.current = prepKey; return; }
+    prepFor.current = prepKey;
+    if (!sameFlight) setValidated(false);
+    const d = defaultPrep(refs.data, missionForPrep, myPilot?.id ?? null);
+    setPrep(d);
+    setApplied(d);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prepKey, refs.data]);
+  const validatePrep = () => { if (prep) { setApplied(prep); setValidated(true); setShowPrep(false); } };
+  const energy = packEnergy(refs.data, applied?.packId ?? '');
+  const appliedKg = applied?.payloadKg ? Number(applied.payloadKg.replace(',', '.')) : null;
+
+  // ---- estimation WindPath automatique (au sol, puis au décollage réel) ----
+  const mission = flight?.mission ?? t.missionItems;
+  const sig = missionSignature(mission);
+  const takeoffAt = flight?.takeoffAt ?? null;
+  const packReady = !droneId || (!refs.loading && (!refs.data || applied !== null));
+  const estKey = sig && packReady ? `${sig}#${energy.capacityMah ?? ''}#${energy.batteryType ?? ''}#${appliedKg ?? ''}#${takeoffAt ?? 'sol'}` : '';
+  useEffect(() => {
+    if (!estKey || !mission?.length) return;
+    if ('key' in estimate && estimate.key === estKey) return;
+    if (estimate.status === 'calcul') return;
+    const atTakeoff = takeoffAt !== null;
+    const when = atTakeoff ? takeoffAt! : (wallNow ?? Date.now());
+    const req = {
+      mission,
+      takeoffAt: mode === 'rejeu' ? todayAt(when) : when,
+      departureV: (atTakeoff ? flight?.voltageStart : t.mainV) ?? null,
+      batteryType: energy.batteryType,
+      capacityMah: energy.capacityMah,
+      payloadKg: appliedKg != null && Number.isFinite(appliedKg) ? appliedKg : null,
+    };
+    engine.current ??= new WindpathEngine();
+    setEstimate({ status: 'calcul', key: estKey });
+    engine.current.estimate(req)
+      .then((est) => setEstimate({ status: 'ok', key: estKey, est, atTakeoff }))
+      .catch((e) => setEstimate({ status: 'erreur', key: estKey, message: e instanceof Error ? e.message : String(e) }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [estKey, estimate.status]);
+
+  const est = estimate.status === 'ok' ? estimate.est : null;
+  const cmp: Comparison | null = useMemo(() => {
+    if (!est) return null;
+    const e = engine.current;
+    return compareFlight(est, flight, { wp: t.wp, pos: t.pos, now: wallNow }, {
+      voltageAt: e ? (m, a) => e.voltageAt(m, a) : undefined,
+      landingMinVoltage: e ? (m) => e.landingMinVoltage(m) : undefined,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [est, flight?.series.length, flight?.disarmedAt, t.wp]);
+
+  // ---- état général ----
+  const phase: PhaseId = live ? t.phase : flight?.disarmedAt ? 'pose' : 'sol';
+  const landed = !!flight?.disarmedAt && !live;
+  const flying = !!live && flight?.takeoffAt != null && !flight.disarmedAt;
+  const hasTelemetry = t.sysid !== null;
+  const linkAge = mode === 'direct' && t.lastPacketAt != null ? (Date.now() - t.lastPacketAt) / 1000 : null;
+  const linkLost = linkAge != null && linkAge > LINK_LOST_S;
+  const level: CkLevel | null = cmp ? cmp.level : null;
+  const stepState = (id: PhaseId | 'largage') => {
+    if (!flight) return id === 'sol' ? 'current' : 'todo';
+    if (id === 'largage') return flight.dropAt !== null ? 'done' : 'todo';
+    const order: PhaseId[] = ['sol', 'decollage', 'croisiere', 'retour', 'atterrissage', 'pose'];
+    const cur = order.indexOf(phase), me = order.indexOf(id);
+    return me === cur ? 'current' : me < cur ? 'done' : 'todo';
+  };
+  const stepTime = (id: PhaseId | 'largage') => (flight
+    ? ({ sol: flight.armedAt, decollage: flight.takeoffAt, croisiere: flight.transitionAt, largage: flight.dropAt, retour: flight.dropAt, atterrissage: flight.landingStartAt, pose: flight.disarmedAt } as Record<string, number | null>)[id]
+    : null);
+  const flightMs = flight?.takeoffAt ? ((landed ? flight.disarmedAt : wallNow) ?? flight.takeoffAt) - flight.takeoffAt : null;
+
+  // ---- énergie ----
+  const vt = est ? est.vtolUnmetered.takeoff + est.vtolUnmetered.landing : 0;
+  const cap = est?.capacityMah ?? energy.capacityMah ?? null;
+  const usedNow = flight?.takeoffAt ? (cmp?.realNow ?? flight.mah) + (flight.vtolSource ? flight.vtolMah : est?.vtolUnmetered.takeoff ?? 0) : null;
+  const estTotal = est ? est.totalMah + vt : null;
+  /** réserve de route prévue par WindPath (20 % du budget, énergie VTOL comprise) */
+  const reserveMah = est ? (est.totalMah + vt) * est.reserveFraction : null;
+  const reserveFrom = cap && est ? cap / (1 + est.reserveFraction) : null;
+  const marginLevel: CkLevel | null = cmp?.marginPct == null ? null : cmp.marginPct < 0 ? 'danger' : cmp.marginPct < MARGIN_WARN_PCT ? 'warn' : 'ok';
+  const vLevel: CkLevel | null = cmp?.projectedLandingMinV == null ? null : cmp.projectedLandingMinV < FAILSAFE_V ? 'danger' : cmp.projectedLandingMinV < FAILSAFE_V + LANDING_V_WARN_MARGIN ? 'warn' : 'ok';
+  const estVNow = useMemo(() => {
+    if (!cmp || !est) return null;
+    const pts = est.points;
+    const d = cmp.progressKm;
+    for (let i = 1; i < pts.length; i++) {
+      if (d <= pts[i].km) {
+        const a = pts[i - 1], b = pts[i];
+        if (a.v == null || b.v == null) return b.v ?? a.v;
+        return b.km === a.km ? b.v : a.v + ((b.v - a.v) * (d - a.km)) / (b.km - a.km);
+      }
+    }
+    return pts[pts.length - 1]?.v ?? null;
+  }, [cmp, est]);
+
+  // ---- tronçon en cours : courant et vent de face prévus par WindPath, comparés au réel ----
+  const leg = useMemo(() => {
+    const i = cmp?.currentRow;
+    if (!est || i == null || i <= 0 || !est.points[i]) return null;
+    const a = est.points[i - 1], b = est.points[i];
+    const hours = (b.eta - a.eta) / 3.6e6;
+    return {
+      /** courant de la batterie principale attendu sur le tronçon (mAh du tronçon / durée en h = mA → A) */
+      currentA: hours > 0 ? (b.cumMah - a.cumMah) / hours / 1000 : null,
+      headwindMs: b.airSpeedMs != null && b.groundSpeedMs != null ? b.airSpeedMs - b.groundSpeedMs : null,
+    };
+  }, [est, cmp?.currentRow]);
+  /** moyennes sur les 30 dernières secondes (les valeurs instantanées varient trop pour être comparées) */
+  const avg30 = useMemo(() => {
+    const s = flight?.series;
+    if (!live || !s?.length) return { a: null, headwind: null };
+    const from = s[s.length - 1].t - 30000;
+    const recent = s.filter((x) => x.t >= from);
+    const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
+    return {
+      a: mean(recent.filter((x) => x.a != null).map((x) => x.a!)),
+      headwind: mean(recent.filter((x) => x.airspeed != null && x.groundspeed != null).map((x) => x.airspeed! - x.groundspeed!)),
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flight?.series.length, live]);
+  // comparaison en croisière stabilisée seulement : la montée qui suit la transition gonfle le courant
+  const cruising = (phase === 'croisiere' || phase === 'retour') && flight?.transitionAt != null && wallNow != null && wallNow - flight.transitionAt > 60000;
+  const estA = cruising ? leg?.currentA ?? null : null;
+  const aDevPct = estA && avg30.a != null ? ((avg30.a - estA) / estA) * 100 : null;
+  /** indicatif : le courant suit le vent et les virages, seul l'écart d'énergie déclenche les alertes ; ambre au-delà de ±20 % */
+  const aWarn = aDevPct != null && Math.abs(aDevPct) > DEVIATION_DANGER_PCT;
+  const vtolNow = t.vtolA.length ? t.vtolA.reduce((a, b) => a + (b ?? 0), 0) : null;
+  const headwind = cruising ? avg30.headwind : null;
+
+  // ---- points de la mission ----
+  const next = cmp && cmp.currentRow != null ? cmp.rows[cmp.currentRow] : null;
+  const projAt = (rel: number) => (flight?.takeoffAt != null ? flight.takeoffAt + rel + (cmp?.delayS ?? 0) * 1000 : null);
+  const dropRow = cmp?.rows.find((x) => x.drop) ?? null;
+  const dropTime = flight?.dropAt ?? (dropRow ? projAt(dropRow.estRel) : null);
+
+  const lastEvents = events.current.slice(-4).reverse();
+  const estLine = est
+    ? `WindPath ${estimate.status === 'ok' && estimate.atTakeoff ? 'recalculé au décollage' : 'calculé au sol'} · ${num(est.totalKm, 1)} km · pack ${est.batteryType} Ah${cap ? ` ${num(cap)} mAh` : ''} · colis ${num(est.payloadKg, 1)} kg${mode === 'rejeu' ? ' · vent du jour (rejeu)' : ''}`
+    : estimate.status === 'calcul' ? 'Calcul WindPath en cours (vent Open-Meteo)…'
+      : estimate.status === 'erreur' ? `Estimation impossible : ${estimate.message}`
+        : mission ? 'Mission lue' : 'En attente de la mission';
+  const otherError = error ?? drones.error ?? refs.error;
+
+  // ---- annonces vocales des alertes (une fois à l'apparition, à l'aggravation, rappel des alertes rouges toutes les 3 min) ----
+  const voice = useVoiceSettings();
+  const piperVoices = usePiperVoices();
+  const [speaking, setSpeaking] = useState(false);
+  useEffect(() => { onSpeaking(setSpeaking); return () => { onSpeaking(null); stopSpeaking(); }; }, []);
+  const spokenAlerts: { kind: string; level: 'warn' | 'danger'; text: string }[] = [];
+  if (flying && cmp) {
+    const fr1 = (v: number) => num(v, 1);
+    for (const x of cmp.reasons) {
+      if (x.level === 'ok') continue;
+      const lvl = x.level;
+      const head = lvl === 'danger' ? 'Alerte' : 'Attention';
+      if (/^consommation/i.test(x.text) && cmp.deviationPct != null) {
+        spokenAlerts.push({ kind: 'conso', level: lvl, text: `${head} : consommation ${Math.round(cmp.deviationPct)} pour cent au-dessus de l'estimation.` });
+      } else if (/réserve|marge/i.test(x.text)) {
+        spokenAlerts.push({ kind: 'marge', level: lvl, text: lvl === 'danger'
+          ? `${head} : la réserve de ${Math.round((est?.reserveFraction ?? 0.2) * 100)} pour cent sera entamée à l'atterrissage.`
+          : `${head} : marge projetée faible, ${Math.round(cmp.marginPct ?? 0)} pour cent après réserve.` });
+      } else if (/tension/i.test(x.text) && cmp.projectedLandingMinV != null) {
+        spokenAlerts.push({ kind: 'tension', level: lvl, text: lvl === 'danger'
+          // arrondi vers le bas : « 38,0 volts, sous le seuil de 38 volts » serait contradictoire pour 37,96 V
+          ? `${head} : tension mini d'atterrissage projetée ${fr1(Math.floor(cmp.projectedLandingMinV * 10) / 10)} volts, sous le seuil de sécurité de ${FAILSAFE_V} volts. Remise des gaz probable.`
+          : `${head} : tension mini d'atterrissage projetée ${fr1(cmp.projectedLandingMinV)} volts, proche du seuil de sécurité de ${FAILSAFE_V} volts.` });
+      }
+    }
+  }
+  if (live && linkLost) spokenAlerts.push({ kind: 'liaison', level: 'danger', text: 'Alerte : liaison télémétrie perdue.' });
+  const alertSig = spokenAlerts.map((a) => `${a.kind}:${a.level}`).join('|');
+  useEffect(() => {
+    const now = Date.now();
+    const m = announced.current;
+    const seen = new Set<string>();
+    for (const a of spokenAlerts) {
+      seen.add(a.kind);
+      const prev = m.get(a.kind);
+      // une alerte qui disparaît moins d'une minute puis revient n'est pas réannoncée (valeur qui oscille autour du seuil)
+      const fresh = !prev || (prev.clearedAt != null && now - prev.clearedAt > 60000);
+      // aggravation annoncée, sauf si l'alerte rouge a déjà été dite il y a moins de 3 min (valeur qui oscille entre ambre et rouge)
+      const worse = prev && prev.level === 'warn' && a.level === 'danger' && (prev.dangerAt == null || now - prev.dangerAt > 180000);
+      const remind = prev && prev.clearedAt == null && a.level === 'danger' && now - prev.at > 180000;
+      if (fresh || worse || remind) {
+        speak(a.text, a.level === 'danger');
+        m.set(a.kind, { level: a.level, at: now, clearedAt: null, dangerAt: a.level === 'danger' ? now : prev?.dangerAt ?? null });
+        if (a.kind !== 'liaison') allClear.current = { pending: true, since: null };
+      } else if (prev) {
+        prev.clearedAt = null;
+        prev.level = a.level;
+      }
+    }
+    for (const [k, v] of m) {
+      if (seen.has(k) || v.clearedAt != null) continue;
+      v.clearedAt = now;
+      if (k === 'liaison') speak('Liaison rétablie.');
+    }
+    // retour à la normale annoncé après 30 s sans aucune alerte
+    const ac = allClear.current;
+    const calm = !spokenAlerts.some((a) => a.kind !== 'liaison');
+    if (ac.pending && calm && flying) {
+      ac.since ??= now;
+      if (now - ac.since > 30000) { speak('Situation revenue à la normale.'); allClear.current = { pending: false, since: null }; }
+    } else ac.since = null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [alertSig, Math.floor(Date.now() / 5000)]);
+  /** écart réel − prévu au même point, et à l'arrivée (projection, ou réel une fois posé) */
+  const devMah = cmp?.realNow != null && cmp.estNow != null && cmp.deviationPct != null ? cmp.realNow - cmp.estNow : null;
+  const endDevMah = cmp?.projectedMah != null && est && flight?.takeoffAt ? cmp.projectedMah - est.totalMah : null;
+
+  // ---- contrôle avant vol (au sol, carte Préparation) ----
+  const appliedPack = refs.data && applied?.packId ? refs.data.packs.find((p) => p.id === applied.packId) ?? null : null;
+  const checks = preflightChecks({
+    missionPoints: mission?.length ?? null, missionStale: t.missionStale,
+    drone, boardKnown, pack: appliedPack, restingV: t.mainV, armed: t.armed,
+    est, estimating: estimate.status === 'calcul', failsafeV: FAILSAFE_V, landingWarnMarginV: LANDING_V_WARN_MARGIN,
+  });
+  const checkLevel = checksLevel(checks);
+
+  // ---- vent mesuré par le drone sur chaque tronçon parcouru (comparé à la prévision WindPath) ----
+  const winds = useMemo(() => (est ? legWinds(est, flight) : new Map<number, { ms: number; dir: number | null }>()),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [est, flight?.passes.length, flight?.disarmedAt]);
+
+  // ---- vols en attente d'envoi (hors ligne) ----
+  const queue = useSaveQueue();
+
+  // ---- mise à jour de l'application Windows ----
+  const [update, setUpdate] = useState<GcsUpdate | null>(null);
+  const [appVersion, setAppVersion] = useState<string | null>(null);
+  useEffect(() => {
+    if (!bridge) return;
+    void bridge.getConfig().then((c) => setAppVersion(c.version));
+    void bridge.updateState?.().then(setUpdate);
+    return bridge.onUpdate?.(setUpdate);
+  }, [bridge]);
+
+  // ---- position GPS partagée avec le drone port (application GCS, en direct, hors mode essai) ----
+  const gpsLive: GpsLive | null = useMemo(() => {
+    if (!hasTelemetry || !mission?.length) return null;
+    const route = est
+      ? est.points.map((p) => [p.lat, p.lon, p.alt] as [number, number, number | null])
+      : mission.filter((m) => m.lat || m.lon).map((m) => [m.lat, m.lon, m.alt] as [number, number, number | null]);
+    const dropSeq = est ? est.points.findIndex((p) => p.drop) : (() => {
+      const d = findDropPoint(mission);
+      return d ? mission.filter((m) => m.lat || m.lon).findIndex((m) => m.seq === d.seq) : -1;
+    })();
+    const iso = (x: number | null | undefined) => (x == null ? null : new Date(x).toISOString());
+    return {
+      status: landed ? 'arrive' : flight?.takeoffAt ? 'vol' : 'sol',
+      lat: t.pos?.lat ?? null, lon: t.pos?.lon ?? null,
+      altitude_m: t.relAlt != null ? Math.round(t.relAlt) : null,
+      heading_deg: t.heading != null ? Math.round(t.heading) % 360 : null,
+      ground_speed_ms: t.groundspeed != null ? Math.min(199, Math.max(0, Math.round(t.groundspeed * 10) / 10)) : null,
+      phase: PHASE_LABELS[phase],
+      next_label: next ? `WP ${next.seq}` : null,
+      next_eta: next ? iso(projAt(next.estRel)) : null,
+      delay_s: cmp?.delayS != null ? Math.round(cmp.delayS) : null,
+      takeoff_at: iso(flight?.takeoffAt),
+      landing_eta: iso(cmp?.projectedLandingAt),
+      mission_name: 'Mission lue dans le drone (application GCS)',
+      route: route.slice(0, 500),
+      drop_index: dropSeq >= 0 ? dropSeq : null,
+      battery_pct: cmp?.remainingPct != null ? Math.round(Math.max(-50, Math.min(150, cmp.remainingPct))) : null,
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasTelemetry, mission, est, landed, flight?.takeoffAt, t.pos?.lat, t.pos?.lon, t.relAlt, phase, next?.seq, cmp?.delayS, cmp?.projectedLandingAt]);
+  const gps = useGpsShare({ enabled: mode === 'direct' && !testMode, userId: session.user.id, droneId, dronePortId: drone?.drone_port_id ?? null, live: gpsLive });
+  const openFlight = (id: string, crm: boolean) => { window.open(`#/vols/${id}${crm ? '/crm' : ''}`, '_blank'); };
+
+  return (
+    <div className={`ck${level ? ` ck-${level}` : ''}${linkLost ? ' ck-linklost' : ''}`}>
+
+      {/* ================= barre d'annonces ================= */}
+      <header className="ck-top">
+        <div className="ck-id">
+          <span className="ck-id-code">{drone?.code ?? (hasTelemetry ? `SYSID ${t.sysid}` : 'UAV')}</span>
+          {hasTelemetry && (
+            <select className="ck-select" value={droneId} onChange={(e) => setDrone(e.target.value)} aria-label="Drone associé à cet appareil">
+              <option value="">drone ?</option>
+              {drones.data?.map((d) => <option key={d.id} value={d.id}>{d.code}</option>)}
+            </select>
+          )}
+          {refs.data && prep && (
+            <button type="button" className={`ck-prep-chip${validated ? ' is-ok' : ' is-todo'}`} onClick={() => setShowPrep(true)}
+              title={prepSummary(refs.data, applied ?? prep)}>
+              {validated ? '✓ ' : '▲ '}{validated ? 'Préparation' : 'Préparation à valider'}
+            </button>
+          )}
+        </div>
+        <div className="ck-annun">
+          {testMode && <span className="ck-ann is-test" title={autoTest ? (t.simulated ? 'Simulateur détecté (SITL)' : 'Carte de vol inconnue : simulateur probable') : 'Mode essai choisi'}>ESSAI · RIEN N'EST ENREGISTRÉ</span>}
+          <span className={`ck-ann${t.armed ? ' is-on' : ''}`}>{t.armed === null ? 'NO DATA' : t.armed ? 'ARMÉ' : 'DÉSARMÉ'}</span>
+          <span className="ck-ann is-mode">{t.mode ?? '—'}</span>
+          <span className={`ck-ann${linkLost ? ' is-danger' : hasTelemetry ? ' is-ok' : ''}`}>
+            {mode === 'rejeu' ? `REJEU${r ? (r.speed === Infinity ? ' MAX' : ` ×${r.speed}`) : ''}` : linkLost ? `LIAISON ${Math.round(linkAge!)} s` : hasTelemetry ? 'LIAISON' : 'ATTENTE'}
+          </span>
+        </div>
+        <ol className="ck-phases">
+          {STEPS.map((s) => (
+            <li key={s.id} className={`is-${stepState(s.id)}`}>
+              <span className="ck-phase-name">{s.label}</span>
+              <span className="ck-phase-time">{hm(stepTime(s.id))}</span>
+            </li>
+          ))}
+        </ol>
+        <div className="ck-clock">
+          <span className="ck-clock-main">{hms(wallNow)}</span>
+          <span className="ck-clock-sub">VOL {chrono(flightMs)}</span>
+        </div>
+        <div className={`ck-master is-${level ?? 'off'}`} role="status">
+          <span>{!cmp ? (estimate.status === 'calcul' ? 'CALCUL' : 'STANDBY') : level === 'ok' ? 'NOMINAL' : level === 'warn' ? 'ATTENTION' : 'ALERTE'}</span>
+        </div>
+      </header>
+
+      {/* ================= tableau de bord ================= */}
+      {!hasTelemetry ? (
+        <div className="ck-wait">
+          <div className="ck-radar"><span /></div>
+          <div className="ck-wait-text">
+            <strong>{mode === 'direct' ? 'EN ATTENTE DE TÉLÉMÉTRIE' : 'AUCUN TLOG CHARGÉ'}</strong>
+            <span>{mode === 'direct' ? (status?.message ?? "Démarrage de l'écoute du flux MAVLink de Mission Planner…") : 'Rejouez un vol enregistré : choisissez un ou plusieurs fichiers .tlog (un vol coupé en deux fichiers se rejoue en les sélectionnant ensemble).'}</span>
+            {mode === 'rejeu' && (
+              <label className="ck-btn is-primary">Choisir des tlogs…<input type="file" accept=".tlog" multiple hidden onChange={(e) => { startReplay(e.target.files); e.target.value = ''; }} /></label>
+            )}
+            {!bridge && <span className="ck-dim">Le suivi en direct se fait depuis l'application Windows du laptop GCS.</span>}
+          </div>
+        </div>
+      ) : (
+        <main className="ck-grid">
+          {/* ---- gauche : points de la mission, prévu / réel ---- */}
+          <Panel title="Points de la mission" led={cmp ? devLevel(cmp.deviationPct) ?? 'info' : null} className="ck-wps" style={{ ['--i' as string]: 1 }}
+            right={cmp ? `${cmp.rows.filter((x) => x.pass).length} / ${cmp.rows.length} passés` : undefined}>
+            {cmp && est ? (
+              <WaypointTable cmp={cmp} takeoffAt={flight?.takeoffAt ?? null}
+                live={flying && cmp.realNow != null ? { km: cmp.progressKm, estMah: cmp.estNow, realMah: cmp.realNow, estV: estVNow, realV: t.mainV } : null} />
+            ) : <div className="ck-empty">{estLine}</div>}
+            <div className="ck-wps-foot">
+              <span className="ck-dim" title={estLine}>{cmp ? estLine : 'mAh = batterie principale depuis l\'armement'}</span>
+              {cmp && est && <button type="button" className="ck-btn is-accent" onClick={() => setShowTable(true)}>Détails</button>}
+            </div>
+          </Panel>
+
+          {/* ---- centre : énergie + écart, puis courbes ---- */}
+          <div className="ck-center">
+            <div className="ck-hero">
+              <Panel title="Énergie batterie" led={marginLevel} className="ck-energy" style={{ ['--i' as string]: 2 }}
+                right={applied?.packId ? energy.label : undefined}>
+                <EnergyRing capacity={cap} usedNow={usedNow} projected={cmp?.projectedTotalMah ?? null} estimated={estTotal}
+                  reserveFrom={reserveFrom} remainingPct={cmp?.remainingPct ?? null} marginPct={cmp?.marginPct ?? null} level={marginLevel} landed={landed} />
+                {/* au sol et au bilan : budget prévu par WindPath ; en vol : compteurs en direct */}
+                {est && (!flight?.takeoffAt || landed) ? (
+                  <BudgetBar capacity={cap} cruiseMah={est.totalMah} vtolMah={vt} reserveFraction={est.reserveFraction}
+                    realMah={landed ? usedNow : null} />
+                ) : (
+                <div className="ck-row3">
+                  <Readout label="Compteur" value={t.mainMah} unit="mAh" size="sm" sub="depuis mise sous tension" />
+                  <Readout label="Courant" value={t.mainA} unit="A" size="sm" sub={t.vtolA.length ? `VTOL ${num(t.vtolA.reduce((a, b) => a + (b ?? 0), 0))} A` : undefined} />
+                  <Readout label="VTOL" value={flight?.vtolMah ?? null} unit="mAh" size="sm" sub={flight?.vtolSource === 'esc' ? 'mesuré ESC' : flight?.vtolSource ? 'mesuré' : 'calibré'} />
+                </div>
+                )}
+              </Panel>
+              <Panel title="Écart réel / estimation" led={devLevel(cmp?.deviationPct ?? null)} className="ck-deviation" style={{ ['--i' as string]: 3 }}
+                right={cmp?.ratio != null ? `rapport croisière ${num(cmp.ratio, 2)}` : undefined}>
+                <div className="ck-dev-main">
+                  <Readout label="Au même point" value={devMah} text={devMah != null ? signed(devMah) : undefined} unit="mAh" size="lg" level={devLevel(cmp?.deviationPct ?? null)} />
+                  <span className="ck-dev-pct" style={{ color: levelColor(devLevel(cmp?.deviationPct ?? null)) }}>{cmp?.deviationPct != null ? `${signed(cmp.deviationPct)} %` : '—'}</span>
+                </div>
+                <DeviationTape pct={cmp?.deviationPct ?? null} warn={DEVIATION_WARN_PCT} danger={DEVIATION_DANGER_PCT} />
+                <div className="ck-dev-vals">
+                  <span><i style={{ background: CK.real }} />réel <b>{cmp?.realNow != null ? num(cmp.realNow) : '—'}</b></span>
+                  <span><i style={{ background: CK.est }} />prévu <b>{cmp?.estNow != null ? num(cmp.estNow) : '—'}</b></span>
+                  <span className="ck-dev-end">arrivée{!landed && endDevMah != null ? ' (projeté)' : ''} <b>{endDevMah != null ? `${signed(endDevMah)} mAh` : '—'}</b></span>
+                </div>
+              </Panel>
+            </div>
+            <Panel title="Consommation le long de la mission" className="ck-chart-panel" style={{ ['--i' as string]: 4 }}
+              right={<ChartLegend items={[{ label: 'Estimation', color: CK.est, dash: 'dashed' }, { label: 'Réel', color: CK.real }, { label: 'Projection', color: CK.real, dash: 'dotted' }]} />}>
+              {cmp ? (
+                <CockpitChart xMax={cmp.totalKm} now={flying ? cmp.progressKm : null} yMin={0} yFormat={(v) => `${num(v)} mAh`}
+                  markers={dropRow ? [{ x: dropRow.km, label: 'largage', color: CK.drop }] : []}
+                  refLines={est ? [{ y: est.totalMah, label: `Total prévu ${num(est.totalMah)} mAh`, color: CK.est, badge: true }] : []}
+                  bands={est && reserveMah ? [{ from: est.totalMah, to: est.totalMah + reserveMah, label: `Réserve prévue ${Math.round(est.reserveFraction * 100)} % · ${num(reserveMah)} mAh`, color: CK.warn }] : []}
+                  series={[
+                    { key: 'est', label: 'Estimation', color: CK.est, dash: 'dashed', points: cmp.curves.estMah },
+                    { key: 'proj', label: 'Projection', color: CK.real, dash: 'dotted', points: cmp.curves.projMah },
+                    { key: 'real', label: 'Réel', color: CK.real, points: cmp.curves.realMah, area: true },
+                  ]} />
+              ) : <div className="ck-empty">{estLine}</div>}
+            </Panel>
+            <Panel title="Tension le long de la mission" className="ck-chart-panel is-small" style={{ ['--i' as string]: 5 }}
+              right={<ChartLegend items={[{ label: 'Estimation', color: CK.est, dash: 'dashed' }, { label: 'Réel', color: CK.real }]} />}>
+              {cmp ? (
+                <CockpitChart xMax={cmp.totalKm} now={flying ? cmp.progressKm : null} yFormat={(v) => `${num(v, 1)} V`}
+                  markers={dropRow ? [{ x: dropRow.km, label: 'largage', color: CK.drop }] : []}
+                  refLines={Math.min(...cmp.curves.realV.map((p) => p.y), ...cmp.curves.estV.map((p) => p.y)) < FAILSAFE_V + 4 ? [{ y: FAILSAFE_V, label: `failsafe ${FAILSAFE_V} V`, color: CK.danger }] : []}
+                  series={[
+                    { key: 'est', label: 'Estimation', color: CK.est, dash: 'dashed', points: cmp.curves.estV },
+                    { key: 'real', label: 'Réel', color: CK.real, points: cmp.curves.realV },
+                  ]} />
+              ) : <div className="ck-empty">—</div>}
+            </Panel>
+          </div>
+
+          {/* ---- droite : arrivée, tension, vol / bilan ---- */}
+          {landed && flight ? (
+            <Panel title="Bilan du vol" led={flightWarnings(flight).length ? 'warn' : 'ok'} className="ck-right ck-debrief-panel" style={{ ['--i' as string]: 6 }}>
+              <Debrief f={flight} cmp={cmp} est={est} drone={drone} refs={refs.data} prep={applied} testMode={testMode}
+                onEdit={() => setShowPrep(true)} onQrfCause={(c) => { if (applied) { setApplied({ ...applied, qrfCause: c }); setPrep((p) => (p ? { ...p, qrfCause: c } : p)); } }}
+                onOpen={openFlight} />
+              {newPlan && !lastSaved && (
+                <div className="ck-next-plan">
+                  <span>Nouveau plan lu pour le vol suivant. Enregistrez ce vol, ou passez au suivant sans l'enregistrer.</span>
+                  <button type="button" className="ck-btn" onClick={() => setSkippedFlight(lastKey)}>Passer au vol suivant</button>
+                </div>
+              )}
+            </Panel>
+          ) : (
+            <div className="ck-right">
+              {!flight?.takeoffAt && refs.data && prep ? (
+                <Panel title="Préparation du vol" led={!validated ? 'warn' : checkLevel === 'danger' ? 'danger' : checkLevel === 'warn' ? 'warn' : 'ok'} className="ck-prep-panel" style={{ ['--i' as string]: 6 }}
+                  right={dropRow ? <span className="ck-drop-mini">largage +{Math.round(dropRow.estRel / 60000)} min</span> : undefined}>
+                  {validated ? (
+                    // préparation validée : le contrôle avant vol prend la place du formulaire (modifiable dans une fenêtre)
+                    <>
+                      <PreflightList checks={checks} />
+                      <div className="ck-save-prep">
+                        <span>{prepSummary(refs.data, applied ?? prep)}</span>
+                        <button type="button" className="ck-btn" onClick={() => setShowPrep(true)}>Modifier</button>
+                      </div>
+                    </>
+                  ) : (
+                    <PrepForm refs={refs.data} prep={prep} onChange={setPrep} onValidate={validatePrep} validated={validated} compact />
+                  )}
+                </Panel>
+              ) : (
+              <Panel title="Arrivée" led={cmp?.delayS != null && Math.abs(cmp.delayS) > 300 ? 'warn' : cmp ? 'ok' : null} style={{ ['--i' as string]: 6 }}>
+                <div className="ck-eta">
+                  {dropRow && (
+                    <div className={`ck-drop-badge${flight?.dropAt ? ' is-done' : ''}`}>
+                      <span className="ck-drop-badge-label">{flight?.dropAt ? 'Largage effectué' : 'Largage prévu'}</span>
+                      <span className="ck-drop-badge-time">{flight?.takeoffAt ? hm(dropTime) : `+${Math.round(dropRow.estRel / 60000)} min`}</span>
+                      <span className="ck-drop-badge-sub">{flight?.dropAt ? (flight.dropEstimated ? 'heure déduite' : 'confirmé par le script') : `WP ${dropRow.seq} · ${num(Math.max(0, dropRow.km - (flight?.takeoffAt ? cmp?.progressKm ?? 0 : 0)), 1)} km`}</span>
+                    </div>
+                  )}
+                  <div className="ck-eta-land">
+                    <Readout label={flight?.takeoffAt ? 'Atterrissage prévu' : 'Durée prévue'} size="lg"
+                      text={flight?.takeoffAt ? hm(cmp?.projectedLandingAt) : est ? chrono(est.points[est.points.length - 1].eta - est.points[0].eta) : '—'} />
+                    <span className={`ck-eta-delay${cmp?.delayS != null && Math.abs(cmp.delayS) > 300 ? ' is-warn' : ''}`}>{flight?.takeoffAt ? delayText(cmp?.delayS ?? null) : 'AU SOL'}</span>
+                  </div>
+                </div>
+                {next && (
+                  <div className="ck-next">
+                    <span className="ck-next-label">Prochain point</span>
+                    <span className="ck-next-wp">WP {next.seq}{next.drop && <em>largage</em>}</span>
+                    <span>{num(Math.max(0, next.km - (cmp?.progressKm ?? 0)), 1)} km · ≈ {hm(projAt(next.estRel))}</span>
+                    <span className="ck-dim">prévu {num(next.estMah)} mAh{next.estV != null ? ` · ${num(next.estV, 1)} V` : ''}</span>
+                    {headwind != null && (
+                      <span className="ck-next-wind">
+                        {headwind >= 0 ? 'Vent de face' : 'Vent arrière'} <span className="ck-dim">30 s</span> <b>{num(Math.abs(headwind), 1)} m/s</b>
+                        {leg?.headwindMs != null && <span className="ck-dim"> · prévu {leg.headwindMs >= 0 ? 'face' : 'arrière'} {num(Math.abs(leg.headwindMs), 1)}</span>}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </Panel>
+              )}
+              <Panel title="Tension et courant" led={vLevel} className="ck-volt" style={{ ['--i' as string]: 7 }}>
+                <div className="ck-volt-body">
+                  <div className="ck-volt-col">
+                    <span className="ck-volt-head">Tension · V</span>
+                    <VoltageTape now={t.mainV} est={estVNow} landingMin={cmp?.projectedLandingMinV ?? null} failsafe={FAILSAFE_V} />
+                    <Readout label="Actuelle" value={t.mainV} digits={2} unit="V" size="sm" />
+                    <Readout label="Mini atterrissage" value={cmp?.projectedLandingMinV ?? null} digits={1} unit="V" size="sm" level={vLevel}
+                      sub={est?.landingMinV != null ? `prévu ${num(est.landingMinV, 1)} V` : undefined} />
+                    <Readout label="Écart / courbe" value={cmp?.voltageBiasV ?? null} text={cmp?.voltageBiasV != null ? signed(cmp.voltageBiasV, 2) : undefined} unit="V" size="sm" />
+                  </div>
+                  <div className="ck-volt-col">
+                    <span className="ck-volt-head">Courant · A</span>
+                    <CurrentTape main={t.mainA} vtol={vtolNow} est={estA} />
+                    <Readout label="Principal" value={t.mainA} unit="A" size="sm" sub={vtolNow != null && vtolNow > 0.5 ? `+ VTOL ${num(vtolNow)} A` : undefined} />
+                    <Readout label="Moyen 30 s" value={avg30.a} unit="A" size="sm" level={aWarn ? 'warn' : null}
+                      sub={estA != null ? `prévu ${num(estA)} A` : cruising ? 'pas de prévision' : 'en croisière'} />
+                    <Readout label="Écart / prévu" value={aDevPct} text={aDevPct != null ? `${signed(aDevPct)}` : undefined} unit="%" size="sm" level={aWarn ? 'warn' : null} />
+                  </div>
+                </div>
+              </Panel>
+            </div>
+          )}
+
+        </main>
+      )}
+
+      {showPrep && refs.data && prep && (
+        <PrepModal onClose={() => { setShowPrep(false); if (applied) setPrep(applied); }}>
+          <PrepForm refs={refs.data} prep={prep} onChange={setPrep} onValidate={validatePrep} validated={validated} />
+        </PrepModal>
+      )}
+
+      {showTable && cmp && est && (
+        <PointsTable cmp={cmp} est={est} winds={winds} takeoffAt={flight?.takeoffAt ?? null} onClose={() => setShowTable(false)} />
+      )}
+
+      {/* ================= pied : source, journal, commandes ================= */}
+      <footer className="ck-foot">
+        <div className="ck-source">
+          {mode === 'direct' && bridge ? (
+            <>
+              <span className="ck-dim" title={`${status?.message ?? ''}${logDir ? `
+Dossier des tlogs (secours) : ${logDir}` : ''}`}>{status?.message ?? 'Démarrage…'}</span>
+              <button type="button" className="ck-btn" onClick={chooseDir} title="Dossier des tlogs, lu si le flux MAVLink n'arrive pas (logiciel de station sol qui ne verrouille pas son fichier)">Dossier…</button>
+            </>
+          ) : hasTelemetry && (
+            <>
+              {r && <span className="ck-progress" title={`${Math.round(r.progress * 100)} %`}><i style={{ width: `${Math.round(r.progress * 100)}%` }} /></span>}
+              <label className="ck-btn">Tlogs…<input type="file" accept=".tlog" multiple hidden onChange={(e) => { startReplay(e.target.files); e.target.value = ''; }} /></label>
+              {r && !r.done && <button type="button" className="ck-btn" aria-label={r.playing ? 'Pause' : 'Lecture'} onClick={() => (r.playing ? r.pause() : r.play())}>{r.playing ? '❚❚' : '▶'}</button>}
+              {r && (
+                <select className="ck-select" value={String(r.speed)} onChange={(e) => { r.speed = Number(e.target.value); refresh(); }} aria-label="Vitesse de rejeu">
+                  {SPEEDS.map((s) => <option key={s} value={String(s)}>{s === Infinity ? 'Max' : `× ${s}`}</option>)}
+                </select>
+              )}
+            </>
+          )}
+        </div>
+        {(cmp?.reasons.length || otherError || estimate.status === 'erreur' || t.missionStale || queue.errors.length || linkError || gps.error) ? (
+          <ul className="ck-ticker is-alerts" role="alert">
+            {t.missionStale && <li className="is-warn">▲ Nouveau plan écrit dans le drone : cliquez « Read » dans Mission Planner (onglet Plan) pour que l'application le lise</li>}
+            {cmp?.reasons.map((x, i) => <li key={`${x.level}-${i}`} className={`is-${x.level}`}>{x.level === 'danger' ? '■' : '▲'} {x.text}</li>)}
+            {estimate.status === 'erreur' && <li className="is-warn">▲ {estLine} <button type="button" className="ck-btn" onClick={() => setEstimate({ status: 'idle' })}>Relancer</button></li>}
+            {otherError && <li className="is-warn">▲ {otherError}</li>}
+            {queue.errors.map((e) => <li key={e} className="is-warn">▲ Envoi refusé : {e}</li>)}
+            {linkError && <li className="is-warn">▲ {linkError}</li>}
+            {gps.error && <li className="is-warn">▲ {gps.error}</li>}
+          </ul>
+        ) : (
+          <ul className="ck-ticker" aria-live="polite">
+            {lastEvents.map((e) => <li key={`${e.t}-${e.text}`}><span>{hms(e.t + (t.clockOffsetMs ?? 0))}</span>{e.text}</li>)}
+          </ul>
+        )}
+        <div className="ck-cmds">
+          {queue.jobs.length > 0 && (
+            <span className="ck-queue" title={queue.jobs.map((j) => j.label).join('\n')}>
+              {queue.jobs.length} vol{queue.jobs.length > 1 ? 's' : ''} en attente d'envoi
+            </span>
+          )}
+          {update?.state === 'prete' && (
+            <button type="button" className="ck-btn is-accent" disabled={flying}
+              onClick={() => { void bridge?.installUpdate?.(); }}
+              title={flying ? "Mise à jour installée à la fermeture de l'application (pas de redémarrage en vol)" : `Installer la version ${update.version} maintenant (l'application redémarre)`}>
+              Mise à jour {update.version} · {flying ? 'à la fermeture' : 'redémarrer'}
+            </button>
+          )}
+          {gps.sharing && <span className="ck-dim" title="Position GPS du drone visible par le drone port (page Planification)">● partagé</span>}
+          {appVersion && <span className="ck-dim" title={update?.state === 'erreur' ? `Mise à jour : ${update.message}` : update?.state === 'telechargement' ? `Téléchargement de la version ${update.version}…` : "Version de l'application Windows"}>v{appVersion}{update?.state === 'telechargement' ? ' ↓' : ''}</span>}
+          {hasTelemetry && (
+            <button type="button" className={`ck-btn${testMode ? ' is-test' : ''}`} aria-pressed={testMode}
+              onClick={() => setTestOverride(!testMode)}
+              title={testMode ? "Mode essai : aucun vol n'est enregistré, la position n'est pas partagée. Cliquez pour enregistrer normalement." : 'Passer en mode essai (simulateur, formation) : rien ne sera enregistré'}>
+              {testMode ? 'Essai' : 'Mode réel'}
+            </button>
+          )}
+          <div className={`ck-voice${speaking ? ' is-speaking' : ''}`}>
+            <button type="button" className={`ck-btn${voice.on ? ' is-accent' : ''}`} aria-pressed={voice.on} onClick={() => setVoiceSettings({ on: !voice.on })}
+              title={!voice.on ? 'Annonces vocales coupées' : piperVoices?.length && voiceEngine() !== 'navigateur' ? 'Annonces vocales des alertes (voix Piper hors ligne)' : 'Annonces vocales des alertes (voix du navigateur : Piper disponible dans l\'application Windows)'}>
+              <span className="ck-eq" aria-hidden="true"><i /><i /><i /></span>{voice.on ? 'Voix' : 'Voix coupée'}
+            </button>
+            {voice.on && (
+              <>
+                {!!piperVoices?.length && (
+                  <select className="ck-select" value={voice.voice} onChange={(e) => setVoiceSettings({ voice: e.target.value })} aria-label="Voix des annonces">
+                    {PIPER_VOICES.filter((v) => piperVoices.includes(v.id)).map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
+                  </select>
+                )}
+                <button type="button" className="ck-btn" onClick={() => speak('Attention : consommation 12 pour cent au-dessus de l\'estimation.')}>Tester</button>
+              </>
+            )}
+          </div>
+          {bridge && <button type="button" className="ck-btn" onClick={() => { const m = mode === 'direct' ? 'rejeu' : 'direct'; setMode(m); if (m === 'rejeu') reset(); }}>{mode === 'direct' ? 'Rejeu' : 'Direct'}</button>}
+          <button type="button" className="ck-btn" onClick={toggleFullscreen}>{fullscreen ? 'Quitter le plein écran' : 'Plein écran'}</button>
+          <button type="button" className="ck-btn" onClick={() => navigate('/')} title="Retour à l'application" aria-label="Retour à l'application">✕</button>
+        </div>
+      </footer>
+    </div>
+  );
+}
+
+/** écart de tension réel − prévu au même point : en dessous de la courbe = moins de marge avant le failsafe */
+const vDevLevel = (d: number | null): CkLevel | null => (d == null ? null : d < -1 ? 'danger' : d < -0.5 ? 'warn' : 'ok');
+
+/** Tableau compact des points (colonne de gauche) : mAh et tension prévus / réels et écarts, ligne « maintenant » en vol */
+function WaypointTable({ cmp, takeoffAt, live }: {
+  cmp: Comparison;
+  takeoffAt: number | null;
+  live: { km: number; estMah: number | null; realMah: number; estV: number | null; realV: number | null } | null;
+}) {
+  const wrap = useRef<HTMLDivElement>(null);
+  // le point en cours reste visible (centré) quand il change
+  useEffect(() => {
+    const box = wrap.current;
+    const row = box?.querySelector<HTMLElement>('tr.is-live, tr.is-current');
+    if (!box || !row) return;
+    box.scrollTo({ top: Math.max(0, row.offsetTop - box.clientHeight / 2 + row.offsetHeight), behavior: 'smooth' });
+  }, [cmp.currentRow]);
+  const last = cmp.rows.length - 1;
+  /** passage réel et retard, sinon heure projetée (horaire prévu + retard actuel), sinon minutes depuis le décollage */
+  const timeCell = (r: Comparison['rows'][number], i: number) => {
+    if (r.pass) {
+      const late = i > 0 && r.pass.delayS > 300;
+      return (
+        <td className="ck-wp-time">
+          <b>{hm(r.pass.t)}</b>
+          {i > 0 && <small style={{ color: late ? CK.warn : undefined }}>{Math.abs(r.pass.delayS) < 30 ? "à l'heure" : `${signed(Math.round(r.pass.delayS / 60))} min`}</small>}
+        </td>
+      );
+    }
+    return <td className="ck-wp-time is-future">{takeoffAt != null ? `≈${hm(takeoffAt + r.estRel + (cmp.delayS ?? 0) * 1000)}` : `+${Math.round(r.estRel / 60000)} min`}</td>;
+  };
+  const mahCell = (d: number | null, pct: number | null) => {
+    if (d == null) return <td className="ck-wp-dev" />;
+    const lvl = devLevel(pct);
+    return (
+      <td className="ck-wp-dev" style={{ color: lvl && lvl !== 'ok' ? levelColor(lvl) : undefined }}>
+        <b>{signed(d)}</b>{pct != null && <small>{signed(pct)} %</small>}
+        {pct != null && <i className={`ck-wp-bar ${pct < 0 ? 'is-neg' : 'is-pos'}`} style={{ width: `${Math.min(50, Math.abs(pct) * (50 / 30))}%`, background: lvl && lvl !== 'ok' ? levelColor(lvl) : CK.real }} />}
+      </td>
+    );
+  };
+  const vCell = (d: number | null) => (
+    <td className="ck-wp-dev" style={{ color: d != null && vDevLevel(d) !== 'ok' ? levelColor(vDevLevel(d)) : undefined }}>{d != null ? <b>{signed(d, 2)}</b> : ''}</td>
+  );
+  const liveRow = live && (
+    <tr className="is-live" key="live">
+      <th><span className="ck-wp-name"><i className="ck-live-dot" />Maintenant</span><small>{num(live.km, 1)} km</small></th>
+      <td className="ck-wp-time">{cmp.delayS != null && Math.abs(cmp.delayS) >= 30 ? <><b>{signed(Math.round(cmp.delayS / 60))}</b><small>min</small></> : <small>à l'heure</small>}</td>
+      <td className="is-est">{live.estMah != null ? num(live.estMah) : '—'}</td>
+      <td className="is-real">{num(live.realMah)}</td>
+      {mahCell(live.estMah != null ? live.realMah - live.estMah : null, cmp.deviationPct)}
+      <td className="is-est">{live.estV != null ? num(live.estV, 2) : '—'}</td>
+      <td className="is-real">{live.realV != null ? num(live.realV, 2) : '—'}</td>
+      {vCell(live.estV != null && live.realV != null ? live.realV - live.estV : null)}
+    </tr>
+  );
+  return (
+    <div ref={wrap} className="ck-wps-body">
+      <table className="ck-wp-table">
+        <colgroup><col className="c-pt" /><col className="c-time" /><col span={3} /><col span={3} /></colgroup>
+        <thead>
+          <tr className="ck-wp-groups">
+            <th colSpan={2} />
+            <th colSpan={3}>Consommation · mAh</th>
+            <th colSpan={3}>Tension · V</th>
+          </tr>
+          <tr>
+            <th>Point</th><th>Heure</th>
+            <th className="is-est">Prévu</th><th className="is-real">Réel</th><th>Écart</th>
+            <th className="is-est">Prévue</th><th className="is-real">Réelle</th><th>Écart</th>
+          </tr>
+        </thead>
+        <tbody>
+          {cmp.rows.map((r, i) => {
+            const passed = !!r.pass;
+            const cls = `${i === cmp.currentRow ? 'is-current' : passed ? 'is-passed' : 'is-todo'}${r.drop ? ' is-drop' : ''}`;
+            const row = (
+              <tr key={`${r.seq}-${i}`} className={cls}>
+                <th>
+                  <span className="ck-wp-name">{i === 0 ? 'Départ' : i === last ? 'Arrivée' : `WP ${r.seq}`}{r.drop && <em className="ck-drop-tag">largage</em>}</span>
+                  <small>{num(r.km, 1)} km</small>
+                </th>
+                {timeCell(r, i)}
+                <td className="is-est">{num(r.estMah)}</td>
+                <td className="is-real">{passed ? num(r.pass!.mah) : ''}</td>
+                {mahCell(passed && i > 0 ? r.pass!.mah - r.estMah : null, r.deltaPct)}
+                <td className="is-est">{r.estV != null ? num(r.estV, 2) : '—'}</td>
+                <td className="is-real">{r.pass?.v != null ? num(r.pass.v, 2) : ''}</td>
+                {vCell(r.pass?.v != null && r.estV != null ? r.pass.v - r.estV : null)}
+              </tr>
+            );
+            return i === cmp.currentRow && liveRow ? [liveRow, row] : row;
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** Tableau complet des points : horaire, consommation et tension prévus / réels, vent prévu */
+function PointsTable({ cmp, est, winds, takeoffAt, onClose }: {
+  cmp: Comparison; est: WindpathEstimate; winds: Map<number, { ms: number; dir: number | null }>; takeoffAt: number | null; onClose: () => void;
+}) {
+  const wrap = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    const row = cmp.currentRow != null ? wrap.current?.querySelector<HTMLElement>(`tr[data-row="${cmp.currentRow}"]`) : null;
+    if (row && wrap.current) wrap.current.scrollTop = Math.max(0, row.offsetTop - wrap.current.clientHeight / 2);
+    return () => window.removeEventListener('keydown', onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const last = cmp.rows.length - 1;
+  const planned = (rel: number) => (takeoffAt != null ? hm(takeoffAt + rel) : `+${Math.round(rel / 60000)} min`);
+  const projected = (rel: number) => (takeoffAt != null ? hm(takeoffAt + rel + (cmp.delayS ?? 0) * 1000) : '—');
+  return (
+    <div className="ck-modal" role="dialog" aria-modal="true" aria-label="Tableau des points" onClick={onClose}>
+      <div className="ck-modal-box" onClick={(e) => e.stopPropagation()}>
+        <header className="ck-modal-head">
+          <span className="ck-led is-info" />
+          <span className="ck-panel-title">Points de la mission · estimation WindPath et réel</span>
+          <span className="ck-modal-meta">{cmp.rows.length} points · {num(est.totalKm, 1)} km · prévu {num(est.totalMah)} mAh</span>
+          <button type="button" className="ck-btn" onClick={onClose} aria-label="Fermer">✕ Fermer</button>
+        </header>
+        <div ref={wrap} className="ck-modal-body">
+          <table className="ck-points">
+            <thead>
+              <tr>
+                <th>Point</th><th>km</th><th>Vent prévu</th><th>Vent mesuré</th>
+                <th>Heure prévue</th><th>Heure projetée</th><th>Passage réel</th><th>Écart horaire</th>
+                <th>mAh prévus</th><th>mAh réels</th><th>Écart mAh</th><th>Écart %</th>
+                <th>V prévue</th><th>V réelle</th>
+              </tr>
+            </thead>
+            <tbody>
+              {cmp.rows.map((r, i) => {
+                const lvl = devLevel(r.deltaPct);
+                const wind = est.points[i]?.windMs;
+                const wdir = est.points[i]?.windDir;
+                const mw = winds.get(r.seq);
+                return (
+                  <tr key={`${r.seq}-${i}`} data-row={i} className={`${i === cmp.currentRow ? 'is-current' : r.pass ? 'is-passed' : ''}${r.drop ? ' is-drop' : ''}`}>
+                    <th>{i === 0 ? 'Départ' : i === last ? 'Arrivée' : `WP ${r.seq}`}{r.drop && <em className="ck-drop-tag">largage</em>}</th>
+                    <td>{num(r.km, 1)}</td>
+                    <td>{wind != null ? `${num(wind, 1)} m/s${wdir != null ? ` ${cardinal(wdir)}` : ''}` : '—'}</td>
+                    <td>{mw ? `${num(mw.ms, 1)} m/s${mw.dir != null ? ` ${cardinal(mw.dir)}` : ''}` : ''}</td>
+                    <td>{planned(r.estRel)}</td>
+                    <td>{r.pass || (cmp.currentRow != null && i < cmp.currentRow) ? '' : projected(r.estRel)}</td>
+                    <td>{r.pass ? hm(r.pass.t) : ''}</td>
+                    <td>{r.pass && i > 0 ? (Math.abs(r.pass.delayS) < 30 ? '0' : `${signed(Math.round(r.pass.delayS / 60))} min`) : ''}</td>
+                    <td>{num(r.estMah)}</td>
+                    <td>{r.pass ? num(r.pass.mah) : ''}</td>
+                    <td style={{ color: lvl ? levelColor(lvl) : undefined }}>{r.pass && i > 0 ? signed(r.pass.mah - r.estMah) : ''}</td>
+                    <td style={{ color: lvl ? levelColor(lvl) : undefined }}>{r.deltaPct != null ? `${signed(r.deltaPct)} %` : ''}</td>
+                    <td>{r.estV != null ? num(r.estV, 2) : '—'}</td>
+                    <td>{r.pass?.v != null ? num(r.pass.v, 2) : ''}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        <footer className="ck-modal-foot ck-dim">
+          Vent mesuré = moyenne du vent estimé par le drone sur le tronçon qui arrive au point · heure prévue = horaire WindPath depuis le décollage · heure projetée = horaire prévu + retard actuel · mAh = batterie principale depuis l'armement · Échap pour fermer
+        </footer>
+      </div>
+    </div>
+  );
+}
+
+/** Fenêtre de la préparation (en vol et au bilan) ; Échap ou clic à côté pour fermer sans valider */
+function PrepModal({ onClose, children }: { onClose: () => void; children: React.ReactNode }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  return (
+    <div className="ck-modal" role="dialog" aria-modal="true" aria-label="Préparation du vol" onClick={onClose}>
+      <div className="ck-modal-box is-narrow" onClick={(e) => e.stopPropagation()}>
+        <header className="ck-modal-head">
+          <span className="ck-led is-info" />
+          <span className="ck-panel-title">Préparation du vol</span>
+          <span className="ck-modal-meta">valeurs enregistrées avec le vol</span>
+          <button type="button" className="ck-btn" onClick={onClose} aria-label="Fermer">✕ Fermer</button>
+        </header>
+        <div className="ck-modal-body is-pad">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+/** Après l'atterrissage : estimation contre réel par tronçon, et valeurs du vol qui seront enregistrées */
+function Debrief({ f, cmp, est, drone, refs, prep, testMode, onEdit, onQrfCause, onOpen }: {
+  f: FlightSummary; cmp: Comparison | null; est: WindpathEstimate | null; drone: Drone | null; testMode: boolean;
+  refs: PrepRefs | null; prep: Prep | null; onEdit: () => void; onQrfCause: (c: QrfCause | '') => void; onOpen: (id: string, crm: boolean) => void;
+}) {
+  const ff = toFlightFields(f);
+  const warnings = flightWarnings(f);
+  const saved = useSavedFlight(drone ? flightKey(drone.id, f) : null, testMode ? null : tlogKey(f));
+  const savedId = saved.id;
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [closing, setClosing] = useState<'idle' | 'confirm' | 'busy'>('idle');
+  const missing = prep ? prepProblems(prep) : ['préparation'];
+  const save = async () => {
+    if (!drone || !refs || !prep || testMode) return;
+    setSaving(true);
+    setSaveError(null);
+    setNote(null);
+    try {
+      const res = await saveTlogFlight({ drone, f, prep, refs, est, warnings });
+      if (res.queued) saved.setQueued(true);
+      else {
+        saved.setId(res.id);
+        if (res.manual) setNote("Ce vol avait déjà été saisi à la main : il n'a pas été recréé.");
+      }
+    } catch (e) {
+      setSaveError((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+  /** clôture (heures au carnet de vol, vol verrouillé) puis CRM à signer dans une autre fenêtre */
+  const closeAndCrm = async () => {
+    if (!savedId) return;
+    setClosing('busy');
+    setSaveError(null);
+    try {
+      const { error } = await supabase.rpc('close_flight', { p_id: savedId });
+      if (error && !/déjà clôturé/i.test(error.message)) throw new Error(error.message);
+      onOpen(savedId, true);
+      setClosing('idle');
+    } catch (e) {
+      setSaveError((e as Error).message);
+      setClosing('idle');
+    }
+  };
+  const pe = est && f.takeoffAt !== null ? planEstimate(est, f.takeoffAt) : null;
+  const takeoff = f.takeoffAt!;
+  const dropRow = cmp?.rows.find((r) => r.drop) ?? null;
+  const last = cmp?.rows[cmp.rows.length - 1] ?? null;
+  const atDrop = f.dropAt !== null ? f.series.find((s) => s.t >= f.dropAt!)?.mah ?? null : null;
+  const lines: { label: string; e: number | null; r: number | null }[] = [];
+  if (dropRow && last) {
+    lines.push({ label: 'Aller', e: dropRow.estMah, r: atDrop });
+    lines.push({ label: 'Retour', e: last.estMah - dropRow.estMah, r: atDrop !== null ? f.mah - atDrop : null });
+  }
+  if (last) lines.push({ label: 'Total', e: last.estMah, r: f.mah });
+  if (est) lines.push({ label: 'VTOL', e: est.vtolUnmetered.takeoff + est.vtolUnmetered.landing, r: f.vtolSource ? f.vtolMah : null });
+  const pct = (e: number | null, r: number | null) => (e && r != null ? ((r - e) / e) * 100 : null);
+  const fields: [string, string][] = [
+    ['Drone', drone?.code ?? 'à choisir en haut'],
+    ['Décollage', ff.takeoff_time.slice(0, 5)],
+    ['Largage', ff.drop_time ? `${ff.drop_time.slice(0, 5)}${f.dropEstimated ? ' (est.)' : ''}` : '—'],
+    ['Atterrissage', ff.landing_time?.slice(0, 5) ?? '—'],
+    ['Durée', chrono(f.disarmedAt !== null ? f.disarmedAt - takeoff : null)],
+    ['Tension', `${ff.voltage_start_v != null ? num(ff.voltage_start_v, 2) : '—'} → ${ff.voltage_end_v != null ? num(ff.voltage_end_v, 2) : '—'} V`],
+    ['Compteur', ff.consumption_mah != null ? `${num(ff.consumption_mah)} mAh` : '—'],
+    ['Distance', `${num(ff.distance_km, 1)} km`],
+    ['Vent mesuré', ff.avg_wind_ms != null ? `${num(ff.avg_wind_ms, 1)} m/s ${cardinal(ff.wind_direction_deg)}` : '—'],
+    ['Vent prévu', pe?.windMs != null ? `${num(pe.windMs, 1)} m/s ${cardinal(pe.windDirectionDeg)}` : '—'],
+    ['QRF', ff.qrf ? `oui ${ff.qrf_time?.slice(0, 5)}` : 'non'],
+  ];
+  return (
+    <div className="ck-debrief">
+      <table className="ck-table">
+        <thead><tr><th>mAh</th><th>Prévu</th><th>Réel</th><th>Écart</th><th>%</th></tr></thead>
+        <tbody>
+          {lines.map((l) => {
+            const p = pct(l.e, l.r);
+            return (
+              <tr key={l.label}>
+                <th>{l.label}</th><td>{l.e != null ? num(l.e) : '—'}</td><td>{l.r != null ? num(l.r) : '—'}</td>
+                <td style={{ color: p == null ? undefined : levelColor(devLevel(p)) }}>{l.e != null && l.r != null ? signed(l.r - l.e) : '—'}</td>
+                <td style={{ color: p == null ? undefined : levelColor(devLevel(p)) }}>{p != null ? `${signed(p)} %` : '—'}</td>
+              </tr>
+            );
+          })}
+          {est && (
+            <tr><th>V finale</th><td>{est.finalV != null ? num(est.finalV, 2) : '—'}</td><td>{f.voltageEnd != null ? num(f.voltageEnd, 2) : '—'}</td>
+              <td>{est.finalV != null && f.voltageEnd != null ? `${signed(f.voltageEnd - est.finalV, 2)} V` : '—'}</td><td /></tr>
+          )}
+        </tbody>
+      </table>
+      <dl className="ck-fields">
+        {fields.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}
+      </dl>
+      {warnings.length > 0 && <ul className="ck-warnings">{warnings.map((w) => <li key={w}>▲ {w}</li>)}</ul>}
+      <div className="ck-save">
+        <div className="ck-save-prep">
+          <span>{prep && refs ? prepSummary(refs, prep) : 'préparation non chargée'}</span>
+          {!savedId && !saved.queued && <button type="button" className="ck-btn" onClick={onEdit} disabled={!prep}>Modifier</button>}
+        </div>
+        {ff.qrf && !savedId && !saved.queued && (
+          <label className="ck-field is-inline">
+            <span>Cause du QRF<b>*</b></span>
+            <select className="ck-select" value={prep?.qrfCause ?? ''} onChange={(e) => onQrfCause(e.target.value as QrfCause | '')}>
+              <option value="">— à choisir —</option>
+              <option value="meteo">Météo</option><option value="technique">Technique</option><option value="autre">Autre</option>
+            </select>
+          </label>
+        )}
+        {savedId ? (
+          <div className="ck-save-done">
+            <span>✓ Vol enregistré</span>
+            <button type="button" className="ck-btn" onClick={() => onOpen(savedId, false)}>Ouvrir la fiche</button>
+            {closing === 'confirm' ? (
+              <div className="ck-confirm">
+                <span>Clôturer : les heures vont au carnet de vol et le vol n'est plus modifiable.</span>
+                <button type="button" className="ck-btn is-primary" onClick={closeAndCrm}>Confirmer</button>
+                <button type="button" className="ck-btn" onClick={() => setClosing('idle')}>Annuler</button>
+              </div>
+            ) : (
+              <button type="button" className="ck-btn is-accent" disabled={closing === 'busy'} onClick={() => setClosing('confirm')}>
+                {closing === 'busy' ? 'Clôture…' : 'Clôturer et signer le CRM'}
+              </button>
+            )}
+          </div>
+        ) : saved.queued ? (
+          <div className="ck-save-queued" role="status">
+            <span>⧗ Hors ligne : vol mis en attente sur ce poste</span>
+            <span className="ck-dim">Il sera envoyé automatiquement au retour du réseau (même si l'application est fermée puis rouverte).</span>
+          </div>
+        ) : testMode ? (
+          <span className="ck-prep-missing">Mode essai : ce vol ne sera pas enregistré (bouton « Essai » en bas pour enregistrer un vrai vol).</span>
+        ) : (
+          <>
+            {!drone && <span className="ck-prep-missing">▲ choisissez le drone en haut à gauche</span>}
+            {drone && missing.length > 0 && <span className="ck-prep-missing">▲ à compléter : {missing.join(', ')}</span>}
+            <button type="button" className="ck-btn is-primary ck-save-btn" onClick={save}
+              disabled={saving || !drone || !prep || missing.length > 0 || (ff.qrf && !prep?.qrfCause)}>
+              {saving ? 'Enregistrement…' : 'Enregistrer le vol'}
+            </button>
+          </>
+        )}
+        {note && <span className="ck-dim" role="status">{note}</span>}
+        {saveError && <span className="ck-prep-missing" role="alert">▲ {saveError}</span>}
+      </div>
+      <p className="ck-dim">mAh = batterie principale depuis l'armement</p>
+    </div>
+  );
+}

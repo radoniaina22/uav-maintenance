@@ -51,11 +51,16 @@ export interface WindpathRecordPoint {
   estV: number | null;
   realV: number | null;
   vAuto: boolean;
+  /** vent mesuré par le drone sur le tronçon qui arrive au point (application GCS, tlog) */
+  measuredWindMs?: number | null;
+  measuredWindDir?: number | null;
 }
 
 /** Mission WindPath complète du vol (table flight_windpath_records) */
 export interface WindpathRecord {
   v: 1;
+  /** 'gcs' : mission et relevés tirés du tlog par l'application GCS (sinon saisie dans WindPath) */
+  source?: 'gcs';
   capturedAt: number;
   missionName: string | null;
   planId: string | null;
@@ -187,7 +192,7 @@ export interface PlanningNavState {
 }
 
 /** État du vol envoyé par la passerelle toutes les ~5 s (partagé dans live_flights) */
-export type WindpathLive = Omit<import('./types').LiveFlight, 'user_id' | 'drone_id' | 'drone_port_id' | 'drone_code' | 'pilot_name' | 'updated_at'>;
+export type WindpathLive = Omit<import('./types').LiveFlight, 'user_id' | 'drone_id' | 'drone_port_id' | 'drone_code' | 'pilot_name' | 'updated_at' | 'source' | 'battery_pct'>;
 
 /** Champs du formulaire de vol que WindPath peut renseigner */
 export type TransferKey =

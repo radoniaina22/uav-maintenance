@@ -40,7 +40,7 @@ test('le formulaire d\'inscription crée un compte Pilote par défaut', async ({
 
 const ADMIN_PAGES = [
   ['/', 'Tableau de bord'], ['/vols', 'Vols'], ['/carnet', 'Carnet'], ['/classement', 'Classement'], ['/statistiques', 'Statistiques'],
-  ['/consommation', 'Consommation'], ['/rapports', 'Rapports'], ['/drones', 'Drones'], ['/ordres-travail', 'Ordres de travail'],
+  ['/consommation', 'Consommation'], ['/pilotage', 'Pilotage'], ['/rapports', 'Rapports'], ['/drones', 'Drones'], ['/ordres-travail', 'Ordres de travail'],
   ['/pieces', 'Pièces'], ['/batteries', 'Batteries'], ['/pilotes', 'Pilotes'], ['/csb', 'Formations sanitaires'],
   ['/drone-ports', 'Drone ports'], ['/utilisateurs', 'Utilisateurs'], ['/audit', 'Journal d\'audit'], ['/crm/export', 'Export des CRM'],
   ['/rapports-mensuels?type=pilotes', 'Rapports mensuels'], ['/rapports-mensuels?type=admin', 'Rapports mensuels'],

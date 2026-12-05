@@ -442,3 +442,230 @@ export function ChartCard({ title, subtitle, legend, table, children, wide }: {
     </section>
   );
 }
+
+// ---------------------------------------------------------------------
+// Courbe x/y continue (temps numérique, échelle ajustée aux données, pas forcément depuis 0) :
+// télémétrie en direct (tension, consommation). Une seule série par graphique (pas de double axe).
+// ---------------------------------------------------------------------
+function niceRange(lo: number, hi: number, count = 4) {
+  if (hi - lo < 1e-9) { lo -= 1; hi += 1; }
+  const raw = (hi - lo) / count;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((s) => s * mag).find((s) => s >= raw) ?? raw;
+  const start = Math.floor(lo / step) * step;
+  const ticks: number[] = [];
+  for (let t = start; t <= hi + step * 0.999; t += step) ticks.push(+t.toFixed(6));
+  return ticks;
+}
+
+export function XYLineChart({ points, color, label, height = 190, yFormat, xFormat, refLines = [], markers = [] }: {
+  points: { x: number; y: number }[];
+  color: string;
+  /** nom de la grandeur, repris dans l'info-bulle */
+  label: string;
+  height?: number;
+  yFormat: (v: number) => string;
+  xFormat: (v: number) => string;
+  /** lignes horizontales de référence (seuil, failsafe) */
+  refLines?: { y: number; label: string }[];
+  /** repères verticaux (phases) */
+  markers?: { x: number; label: string }[];
+}) {
+  const [ref, width] = useWidth<HTMLDivElement>();
+  const [hover, setHover] = useState<number | null>(null);
+  // marge gauche selon la longueur des graduations (« 12 000 mAh »)
+  const M = { top: 14, right: 14, bottom: 26, left: 44 };
+  if (!points.length) return <div ref={ref} className="viz-wrap muted small" style={{ height, display: 'grid', placeItems: 'center' }}>En attente de données…</div>;
+  const ys = points.map((p) => p.y).concat(refLines.map((r) => r.y));
+  const ticks = niceRange(Math.min(...ys), Math.max(...ys));
+  const y0 = ticks[0], y1 = ticks[ticks.length - 1];
+  M.left = Math.max(44, 12 + 6.5 * Math.max(...ticks.map((t) => yFormat(t).length)));
+  const iw = width - M.left - M.right, ih = height - M.top - M.bottom;
+  const x0 = points[0].x, x1 = Math.max(points[points.length - 1].x, x0 + 1);
+  const x = (v: number) => M.left + ((v - x0) / (x1 - x0)) * iw;
+  const y = (v: number) => M.top + ih - ((v - y0) / (y1 - y0)) * ih;
+  // au plus ~1 point par pixel pour le tracé
+  const every = Math.max(1, Math.floor(points.length / Math.max(50, iw)));
+  const path = points.filter((_, i) => i % every === 0 || i === points.length - 1).map((p) => `${x(p.x).toFixed(1)},${y(p.y).toFixed(1)}`).join(' L');
+  const xTicks = Array.from({ length: Math.max(2, Math.floor(iw / 110)) + 1 }, (_, i) => x0 + ((x1 - x0) * i) / Math.max(2, Math.floor(iw / 110)));
+
+  const onMove = (e: React.PointerEvent<SVGRectElement>) => {
+    const r = (e.currentTarget as SVGRectElement).getBoundingClientRect();
+    const xv = x0 + ((e.clientX - r.left) / r.width) * (x1 - x0);
+    let lo = 0, hi = points.length - 1;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (points[mid].x < xv) lo = mid + 1; else hi = mid; }
+    if (lo > 0 && Math.abs(points[lo - 1].x - xv) < Math.abs(points[lo].x - xv)) lo--;
+    setHover(lo);
+  };
+  const h = hover != null ? points[Math.min(hover, points.length - 1)] : null;
+
+  return (
+    <div ref={ref} className="viz-wrap" onPointerLeave={() => setHover(null)}>
+      <svg width={width} height={height} role="img" aria-label={`Courbe : ${label}`}>
+        {ticks.map((t) => (
+          <g key={t}>
+            <line x1={M.left} x2={width - M.right} y1={y(t)} y2={y(t)} className="viz-grid" />
+            <text x={M.left - 6} y={y(t) + 4} textAnchor="end" className="viz-tick">{yFormat(t)}</text>
+          </g>
+        ))}
+        {(() => {
+          // étiquette masquée si trop proche de la précédente (décollage et transition à quelques secondes d'écart)
+          let lastLabel = -Infinity;
+          return markers.filter((m) => m.x >= x0 && m.x <= x1).sort((a, b) => a.x - b.x).map((m) => {
+            const px = x(m.x);
+            const show = px - lastLabel > 80 && px < width - M.right - 40;
+            if (show) lastLabel = px;
+            return (
+              <g key={`${m.label}-${m.x}`}>
+                <line x1={px} x2={px} y1={M.top} y2={M.top + ih} className="viz-axis" strokeDasharray="2 4" />
+                {show && <text x={px + 4} y={M.top + 9} className="viz-tick">{m.label}</text>}
+              </g>
+            );
+          });
+        })()}
+        {refLines.map((r) => (
+          <g key={r.label}>
+            <line x1={M.left} x2={width - M.right} y1={y(r.y)} y2={y(r.y)} stroke="var(--danger)" strokeWidth={1} strokeDasharray="5 4" />
+            <text x={width - M.right} y={y(r.y) - 5} textAnchor="end" className="viz-tick">{r.label}</text>
+          </g>
+        ))}
+        <path d={`M${path}`} fill="none" stroke={color} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+        <line x1={M.left} x2={width - M.right} y1={M.top + ih} y2={M.top + ih} className="viz-axis" />
+        {xTicks.map((t) => <text key={t} x={x(t)} y={height - 8} textAnchor="middle" className="viz-tick">{xFormat(t)}</text>)}
+        {h && <>
+          <line x1={x(h.x)} x2={x(h.x)} y1={M.top} y2={M.top + ih} className="viz-crosshair" />
+          <circle cx={x(h.x)} cy={y(h.y)} r={4.5} fill={color} className="viz-dot" />
+        </>}
+        <rect x={M.left} y={M.top} width={iw} height={ih} fill="transparent" onPointerMove={onMove} onPointerDown={onMove} />
+      </svg>
+      {h && <Tooltip x={x(h.x)} containerWidth={width}><TipRow color={color} label={`${label} · ${xFormat(h.x)}`} value={yFormat(h.y)} /></Tooltip>}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------
+// Plusieurs courbes sur un axe x numérique (estimation / réel / projection, même unité)
+// ---------------------------------------------------------------------
+export interface LineSeries {
+  key: string;
+  label: string;
+  color: string;
+  points: { x: number; y: number }[];
+  /** trait : plein (réel), tirets (estimation), pointillés (projection) */
+  dash?: 'solid' | 'dashed' | 'dotted';
+}
+
+/** valeur interpolée d'une courbe en x (null hors de son étendue) */
+function yAt(points: { x: number; y: number }[], xv: number): number | null {
+  if (!points.length || xv < points[0].x || xv > points[points.length - 1].x) return null;
+  let lo = 0, hi = points.length - 1;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (points[mid].x < xv) lo = mid + 1; else hi = mid; }
+  if (lo === 0) return points[0].y;
+  const a = points[lo - 1], b = points[lo];
+  return b.x === a.x ? b.y : a.y + ((b.y - a.y) * (xv - a.x)) / (b.x - a.x);
+}
+
+export function MultiLineChart({ series, height = 220, yFormat, xFormat, xLabel, xDomain, refLines = [], markers = [], now }: {
+  series: LineSeries[];
+  height?: number;
+  yFormat: (v: number) => string;
+  xFormat: (v: number) => string;
+  /** nom de l'axe x, repris dans l'info-bulle (« km ») */
+  xLabel?: string;
+  xDomain?: [number, number];
+  refLines?: { y: number; label: string; level?: 'danger' | 'warn' }[];
+  markers?: { x: number; label: string }[];
+  /** position actuelle (trait vertical) */
+  now?: number | null;
+}) {
+  const [ref, width] = useWidth<HTMLDivElement>();
+  const [hoverX, setHoverX] = useState<number | null>(null);
+  const M = { top: 14, right: 14, bottom: 26, left: 44 };
+  const all = series.flatMap((s) => s.points);
+  if (!all.length) return <div ref={ref} className="viz-wrap muted small" style={{ height, display: 'grid', placeItems: 'center' }}>En attente de données…</div>;
+  const ys = all.map((p) => p.y).concat(refLines.map((r) => r.y));
+  const ticks = niceRange(Math.min(...ys), Math.max(...ys));
+  const y0 = ticks[0], y1 = ticks[ticks.length - 1];
+  M.left = Math.max(44, 12 + 6.5 * Math.max(...ticks.map((t) => yFormat(t).length)));
+  const iw = width - M.left - M.right, ih = height - M.top - M.bottom;
+  const x0 = xDomain?.[0] ?? Math.min(...all.map((p) => p.x));
+  const x1 = Math.max(xDomain?.[1] ?? Math.max(...all.map((p) => p.x)), x0 + 1e-6);
+  const x = (v: number) => M.left + ((v - x0) / (x1 - x0)) * iw;
+  const y = (v: number) => M.top + ih - ((v - y0) / (y1 - y0)) * ih;
+  const pathOf = (pts: { x: number; y: number }[]) => {
+    const every = Math.max(1, Math.floor(pts.length / Math.max(50, iw)));
+    return 'M' + pts.filter((_, i) => i % every === 0 || i === pts.length - 1).map((p) => `${x(p.x).toFixed(1)},${y(p.y).toFixed(1)}`).join(' L');
+  };
+  const nTicks = Math.max(2, Math.floor(iw / 110));
+  const xTicks = Array.from({ length: nTicks + 1 }, (_, i) => x0 + ((x1 - x0) * i) / nTicks);
+  const dashArray = (d?: LineSeries['dash']) => (d === 'dashed' ? '7 5' : d === 'dotted' ? '1 5' : undefined);
+
+  const onMove = (e: React.PointerEvent<SVGRectElement>) => {
+    const r = (e.currentTarget as SVGRectElement).getBoundingClientRect();
+    setHoverX(x0 + ((e.clientX - r.left) / r.width) * (x1 - x0));
+  };
+  const tips = hoverX == null ? [] : series.map((s) => ({ s, v: yAt(s.points, hoverX) })).filter((r) => r.v != null);
+
+  return (
+    <div ref={ref} className="viz-wrap" onPointerLeave={() => setHoverX(null)}>
+      <div className="viz-legend">
+        {series.map((s) => (
+          <span key={s.key} className="viz-legend-item">
+            <svg width="22" height="8" aria-hidden="true"><line x1="1" x2="21" y1="4" y2="4" stroke={s.color} strokeWidth={2.5} strokeDasharray={dashArray(s.dash)} strokeLinecap="round" /></svg>
+            {s.label}
+          </span>
+        ))}
+      </div>
+      <svg width={width} height={height} role="img" aria-label={`Courbes : ${series.map((s) => s.label).join(', ')}`}>
+        {ticks.map((t) => (
+          <g key={t}>
+            <line x1={M.left} x2={width - M.right} y1={y(t)} y2={y(t)} className="viz-grid" />
+            <text x={M.left - 6} y={y(t) + 4} textAnchor="end" className="viz-tick">{yFormat(t)}</text>
+          </g>
+        ))}
+        {(() => {
+          let lastLabel = -Infinity;
+          return markers.filter((m) => m.x >= x0 && m.x <= x1).sort((a, b) => a.x - b.x).map((m) => {
+            const px = x(m.x);
+            const show = px - lastLabel > 70 && px < width - M.right - 30;
+            if (show) lastLabel = px;
+            return (
+              <g key={`${m.label}-${m.x}`}>
+                <line x1={px} x2={px} y1={M.top} y2={M.top + ih} className="viz-axis" strokeDasharray="2 4" />
+                {show && <text x={px + 4} y={M.top + 9} className="viz-tick">{m.label}</text>}
+              </g>
+            );
+          });
+        })()}
+        {refLines.map((r) => (
+          <g key={r.label}>
+            <line x1={M.left} x2={width - M.right} y1={y(r.y)} y2={y(r.y)} stroke={r.level === 'warn' ? 'var(--warn)' : 'var(--danger)'} strokeWidth={1} strokeDasharray="5 4" />
+            <text x={width - M.right} y={y(r.y) - 5} textAnchor="end" className="viz-tick">{r.label}</text>
+          </g>
+        ))}
+        {now != null && now >= x0 && now <= x1 && <line x1={x(now)} x2={x(now)} y1={M.top} y2={M.top + ih} stroke="var(--text)" strokeOpacity={0.5} strokeWidth={1} />}
+        {series.filter((s) => s.points.length > 1).map((s) => (
+          <path key={s.key} d={pathOf(s.points)} fill="none" stroke={s.color} strokeWidth={s.dash === 'dotted' ? 2.5 : 2}
+            strokeDasharray={dashArray(s.dash)} strokeLinejoin="round" strokeLinecap="round" />
+        ))}
+        {series.filter((s) => s.points.length && s.dash !== 'dashed').map((s) => {
+          const p = s.points[s.points.length - 1];
+          return <circle key={`end-${s.key}`} cx={x(p.x)} cy={y(p.y)} r={4} fill={s.color} className="viz-dot" />;
+        })}
+        <line x1={M.left} x2={width - M.right} y1={M.top + ih} y2={M.top + ih} className="viz-axis" />
+        {xTicks.map((t) => <text key={t} x={x(t)} y={height - 8} textAnchor="middle" className="viz-tick">{xFormat(t)}</text>)}
+        {hoverX != null && <>
+          <line x1={x(hoverX)} x2={x(hoverX)} y1={M.top} y2={M.top + ih} className="viz-crosshair" />
+          {tips.map(({ s, v }) => <circle key={s.key} cx={x(hoverX)} cy={y(v!)} r={4} fill={s.color} className="viz-dot" />)}
+        </>}
+        <rect x={M.left} y={M.top} width={iw} height={ih} fill="transparent" onPointerMove={onMove} onPointerDown={onMove} />
+      </svg>
+      {hoverX != null && tips.length > 0 && (
+        <Tooltip x={x(hoverX)} containerWidth={width}>
+          <div className="viz-tip-title">{xFormat(hoverX)}{xLabel ? ` ${xLabel}` : ''}</div>
+          {tips.map(({ s, v }) => <TipRow key={s.key} color={s.color} label={s.label} value={yFormat(v!)} />)}
+        </Tooltip>
+      )}
+    </div>
+  );
+}

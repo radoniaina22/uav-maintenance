@@ -15,7 +15,13 @@
     "db:restore": "node scripts/db-restore.mjs",
     "test:e2e": "playwright test",
     "test:e2e:report": "playwright show-report",
-    "sync:windpath": "node -e \"for (const f of ['index.html','script.js','style.css']) { require('fs').copyFileSync('../WindPath/' + f, 'public/windpath/' + f); console.log('copié : ' + f); }\""
+    "gcs:dev": "npm --prefix desktop start",
+    "gcs:piper": "node desktop/get-piper.mjs",
+    "gcs:web": "tsc --noEmit && vite build --mode gcs --outDir desktop/web --emptyOutDir",
+    "gcs:exe": "npm run gcs:piper && npm run gcs:web && npm --prefix desktop run dist",
+    "tlog:analyze": "node scripts/tlog-analyze.ts",
+    "sync:windpath": "node -e \"for (const f of ['index.html','script.js','style.css']) { require('fs').copyFileSync('../WindPath/' + f, 'public/windpath/' + f); console.log('copié : ' + f); }\"",
+    "gcs:release": "npm --prefix desktop run release --"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.4",

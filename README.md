@@ -358,6 +358,43 @@ Après une modification de WindPath (dossier voisin `../WindPath`) :
 npm run sync:windpath   # recopie index.html, script.js et style.css dans public/windpath/
 ```
 
+## Pilotage (tlog Mission Planner)
+
+La page *Pilotage* suit un vol à partir du fichier `.tlog` que Mission Planner écrit pendant le vol :
+détection automatique des phases (décollage VTOL, transition, largage, retour, atterrissage, remise des gaz,
+QRF), tension, consommation de la batterie principale et énergie des moteurs VTOL, trace sur la carte.
+
+- **Sur le laptop GCS** : l'application Windows (`desktop/`, Electron) surveille le dossier
+  `Documents\Mission Planner\logs` et transmet à la page les octets ajoutés au tlog en cours. Elle lit seulement :
+  rien n'est envoyé au drone. Si Mission Planner ouvre un nouveau tlog en vol (reconnexion), le vol continue.
+- **Dans un navigateur** : la page rejoue un ou plusieurs tlogs enregistrés, à vitesse réglable.
+
+```bash
+npm run dev                       # l'application web
+npm run gcs:dev                   # l'application Windows (première fois : npm install --prefix desktop)
+npm run tlog:analyze -- <dossier> # analyse hors ligne : phases et résumé de chaque vol d'un dossier de tlogs
+```
+
+Au sol, la carte *Préparation du vol* propose destination, pack, pilotes et colis, puis affiche le **contrôle avant vol**
+(plan lu, drone et carte de vol reconnus, santé du pack, tension au repos, vent prévu, marge d'énergie, tension
+d'atterrissage). Après l'atterrissage, « Enregistrer le vol » crée le vol **une seule fois** (clé du tlog, même
+renvoyé ou depuis un autre poste) ; sans réseau, il est mis en attente sur le poste et envoyé au retour du réseau.
+La mission prévue / réelle, avec le vent mesuré par le drone, est jointe au CRM ; « Clôturer et signer le CRM »
+ouvre le CRM dans une autre fenêtre. En direct, la position GPS du drone est partagée avec le drone port
+(page *Planification*). Avec le simulateur de Mission Planner (SITL), l'application passe en **mode essai** :
+rien n'est enregistré.
+
+Installeur et mises à jour de l'application Windows :
+
+```bash
+npm run gcs:exe                         # installeur desktop/dist/UAV-Maintenance-GCS-Setup-<version>.exe (base en ligne)
+npm run gcs:release -- "notes"          # publie la version (release GitHub v<version>) : les postes se mettent à jour à leur fermeture
+```
+
+Monter la version dans `desktop/package.json` avant chaque publication.
+
+Les tlogs contiennent des positions et des noms de fichiers datés : ils restent dans `non-public data/` (ignoré par git).
+
 ## Structure
 
 ```

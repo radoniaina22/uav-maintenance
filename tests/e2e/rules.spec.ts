@@ -375,6 +375,55 @@ test.describe('Vols en cours partagés (trafic)', () => {
   });
 });
 
+test.describe('Application GCS : vols du tlog', () => {
+  const UID = 'EEEEEEEE 00000000 00000001';
+
+  test("un vol du tlog n'est créé qu'une fois, même envoyé deux fois", async () => {
+    const nord = await as('nord');
+    const key = `E2E|${today} 10:00`;
+    const send = () => nord.rpc('save_tlog_flight', { p_key: key, p_data: flightData(fx.drones.nord, '10:00:12', '10:41:05'), p_pilot_ids: [fx.pilots.nord] });
+    const a = await ok(send()) as { id: string; created: boolean };
+    expect(a.created).toBe(true);
+    expect(await ok(send())).toEqual({ id: a.id, created: false });
+    expect(await ok(nord.from('flights').select('source, tlog_key').eq('id', a.id).single())).toEqual({ source: 'tlog', tlog_key: key });
+    expect(await ok(nord.from('flights').select('id').eq('tlog_key', key))).toHaveLength(1);
+  });
+
+  test("un vol déjà saisi à la main n'est pas recréé depuis le tlog", async () => {
+    const nord = await as('nord');
+    const manual = await ok(nord.rpc('save_flight', { p_id: null, p_data: flightData(fx.drones.nord, '11:00', '11:30'), p_pilot_ids: [fx.pilots.nord] })) as string;
+    const r = await ok(nord.rpc('save_tlog_flight', { p_key: `E2E|${today} 11:01`, p_data: flightData(fx.drones.nord, '11:01:30', '11:31:00'), p_pilot_ids: [fx.pilots.nord] }));
+    expect(r).toEqual({ id: manual, created: false, manual: true });
+    expect(await ok(nord.from('flights').select('source, tlog_key').eq('id', manual).single())).toEqual({ source: 'manuel', tlog_key: null });
+  });
+
+  test("pas de vol du tlog sur le drone d'un autre drone port", async () => {
+    const sud = await as('sud');
+    await expectError(sud.rpc('save_tlog_flight', { p_key: `E2E|${today} 12:00`, p_data: flightData(fx.drones.nord, '12:00', '12:30'), p_pilot_ids: [fx.pilots.sud] }));
+  });
+
+  test('association drone / carte de vol par un compte du drone port', async () => {
+    const nord = await as('nord'), sud = await as('sud'), admin = await as('admin');
+    await ok(nord.rpc('link_autopilot', { p_drone: fx.drones.nord, p_uid: UID, p_sysid: 7 }));
+    expect(await ok(nord.from('drones').select('autopilot_uid, mavlink_sysid').eq('id', fx.drones.nord).single())).toEqual({ autopilot_uid: UID, mavlink_sysid: 7 });
+    expect(await expectError(sud.rpc('link_autopilot', { p_drone: fx.drones.nord, p_uid: UID, p_sysid: 7 }))).toMatch(/appartient pas/i);
+    expect(await expectError(nord.rpc('link_autopilot', { p_drone: fx.drones.nord, p_uid: 'pas-une-carte', p_sysid: null }))).toMatch(/check|contrainte|violates/i);
+    // la carte passe sur un autre drone : retirée du premier
+    await ok(admin.rpc('link_autopilot', { p_drone: fx.drones.sud, p_uid: UID, p_sysid: null }));
+    expect(await ok(admin.from('drones').select('id').eq('autopilot_uid', UID))).toEqual([{ id: fx.drones.sud }]);
+    await ok(admin.from('drones').update({ autopilot_uid: null, mavlink_sysid: null }).in('id', [fx.drones.nord, fx.drones.sud]));
+  });
+
+  test("position GPS de l'application GCS partagée avec le drone port", async () => {
+    const nord = await as('nord'), nord2 = await as('nord2');
+    const me = (await nord.auth.getUser()).data.user!.id;
+    await ok(nord.from('live_flights').upsert({ user_id: me, drone_id: fx.drones.nord, drone_port_id: fx.ports.nord, status: 'vol', lat: -18.8, lon: 47.6, source: 'gps', battery_pct: 42 }, { onConflict: 'user_id' }));
+    expect(await ok(nord2.from('live_flights').select('source, battery_pct').eq('user_id', me).single())).toEqual({ source: 'gps', battery_pct: 42 });
+    await expectError(nord.from('live_flights').update({ source: 'radar' }).eq('user_id', me));
+    await ok(nord.from('live_flights').delete().eq('user_id', me).eq('source', 'gps'));
+  });
+});
+
 test.describe('Mission WindPath jointe au CRM', () => {
   const record = { v: 1, capturedAt: Date.now(), missionName: 'E2E mission', points: [{ n: '0', lat: -18.91, lon: 47.53 }], summary: {} };
 
