@@ -5,8 +5,12 @@ import { byPort, useApp } from '../lib/app';
 import { useData } from '../lib/useData';
 import type { Drone, QrfCause } from '../lib/types';
 import { PHASE_LABELS, findDropPoint } from '../lib/tlog/flight';
-import { legWinds, planEstimate, tlogKey, useSaveQueue } from '../lib/gcsFlights';
-import { useGpsShare } from '../lib/liveTraffic';
+import { legWinds, measuredWind, planEstimate, tlogKey, useSaveQueue } from '../lib/gcsFlights';
+import { STALE_MS, useGpsShare, useLiveFlights } from '../lib/liveTraffic';
+import { toLocalKm, trafficItems, trafficSpeech, worstTraffic } from '../lib/cockpitTraffic';
+import type { OwnState } from '../lib/cockpitTraffic';
+import { TrafficWeather, windCheck } from '../components/cockpit/TrafficWeather';
+import type { Site, WindNow } from '../components/cockpit/TrafficWeather';
 import type { GpsLive } from '../lib/liveTraffic';
 import { PreflightList, checksLevel, preflightChecks } from '../components/cockpit/Preflight';
 import { FlightTracker } from '../lib/tlog/flight';
@@ -88,7 +92,7 @@ type EstState =
 const devLevel = (d: number | null): CkLevel | null => (d == null ? null : d > DEVIATION_DANGER_PCT ? 'danger' : d > DEVIATION_WARN_PCT ? 'warn' : 'ok');
 
 export default function Pilotage() {
-  const { portFilter, pilot: myPilot, session } = useApp();
+  const { portFilter, pilot: myPilot, session, ports } = useApp();
   const navigate = useNavigate();
   const drones = useData(async () => unwrap(await byPort(supabase.from('drones').select('*'), portFilter).order('code')) as Drone[], [portFilter]);
   const bridge = gcsBridge();
@@ -107,6 +111,8 @@ export default function Pilotage() {
   const [fullscreen, setFullscreen] = useState(false);
   const [showTable, setShowTable] = useState(false);
   const [showPrep, setShowPrep] = useState(false);
+  /** onglet affiché : vue de vol, ou trafic et météo */
+  const [tab, setTab] = useState<'vol' | 'tw'>('vol');
   /** préparation en cours d'édition, et celle validée (utilisée pour l'estimation et l'enregistrement) */
   const [prep, setPrep] = useState<Prep | null>(null);
   const [applied, setApplied] = useState<Prep | null>(null);
@@ -402,6 +408,37 @@ export default function Pilotage() {
         : mission ? 'Mission lue' : 'En attente de la mission';
   const otherError = error ?? drones.error ?? refs.error;
 
+  // ---- trafic : autres vols du drone port autour de notre drone (position GPS réelle) ----
+  const liveFlights = useLiveFlights(drone?.drone_port_id ?? portFilter);
+  const own: OwnState | null = t.pos ? {
+    lat: t.pos.lat, lon: t.pos.lon, alt: t.relAlt,
+    track: flying ? t.heading : null, speed: flying ? t.groundspeed : null,
+  } : null;
+  // ni notre propre ligne, ni le même drone suivi depuis la Planification (copilote)
+  const others = Object.values(liveFlights).filter((f) => f.user_id !== session.user.id && (!droneId || f.drone_id !== droneId)
+    && Date.now() - Date.parse(f.updated_at) < STALE_MS);
+  const traffic = trafficItems(others, own);
+  const trafficLevel = worstTraffic(traffic);
+
+  // ---- vent : mesuré par le drone (moyenne 30 s en croisière) comparé à la prévision WindPath du tronçon ----
+  const windNow: WindNow = useMemo(() => {
+    const pts = est?.points ?? [];
+    const i = cmp?.currentRow != null && cmp.currentRow > 0 ? cmp.currentRow : pts.length > 1 ? 1 : null;
+    const a = i != null ? pts[i - 1] : null, b = i != null ? pts[i] : null;
+    const track = a && b ? (() => { const q = toLocalKm(a.lat, a.lon, b.lat, b.lon); return (Math.atan2(q.x, q.y) * 180 / Math.PI + 360) % 360; })() : null;
+    const s = flight?.series;
+    const measured = cruising && s?.length ? measuredWind(s, s[s.length - 1].t - 30000, s[s.length - 1].t) : null;
+    const forecast = b ? { ms: b.windMs, dir: b.windDir, gust: b.gust } : null;
+    return {
+      measured, forecast, track,
+      measuredNote: cruising ? 'pas de mesure de vent dans le flux' : flying ? 'mesure utilisée 1 min après la transition (croisière)' : 'mesuré en vol, en croisière',
+      check: windCheck(measured?.ms ?? null, forecast?.ms ?? null),
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [est, cmp?.currentRow, cruising, flight?.series.length]);
+  const twLevel: CkLevel | null = [trafficLevel, windNow.check?.level ?? null].includes('danger') ? 'danger'
+    : [trafficLevel, windNow.check?.level ?? null].includes('warn') ? 'warn' : null;
+
   // ---- annonces vocales des alertes (une fois à l'apparition, à l'aggravation, rappel des alertes rouges toutes les 3 min) ----
   const voice = useVoiceSettings();
   const piperVoices = usePiperVoices();
@@ -429,6 +466,15 @@ export default function Pilotage() {
     }
   }
   if (live && linkLost) spokenAlerts.push({ kind: 'liaison', level: 'danger', text: 'Alerte : liaison télémétrie perdue.' });
+  // trafic : annoncé dès que notre drone est armé (un autre drone peut arriver au drone port avant le décollage)
+  if (t.armed || flying) {
+    for (const x of traffic) {
+      if (x.level === 'warn' || x.level === 'danger') spokenAlerts.push({ kind: `trafic:${x.f.user_id}`, level: x.level, text: trafficSpeech(x) });
+    }
+  }
+  if (flying && (windNow.check?.level === 'warn' || windNow.check?.level === 'danger')) {
+    spokenAlerts.push({ kind: 'vent', level: windNow.check.level, text: `${windNow.check.level === 'danger' ? 'Alerte' : 'Attention'} : ${windNow.check.text.replace(/m\/s/g, 'mètres par seconde')}.` });
+  }
   const alertSig = spokenAlerts.map((a) => `${a.kind}:${a.level}`).join('|');
   useEffect(() => {
     const now = Date.now();
@@ -482,6 +528,18 @@ export default function Pilotage() {
   const winds = useMemo(() => (est ? legWinds(est, flight) : new Map<number, { ms: number; dir: number | null }>()),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [est, flight?.passes.length, flight?.disarmedAt]);
+
+  // ---- météo au drone port et à la destination (CSB choisi, sinon point de largage) ----
+  const sites: Site[] = useMemo(() => {
+    const out: Site[] = [];
+    const port = ports.find((p) => p.id === (drone?.drone_port_id ?? portFilter));
+    if (port?.latitude != null && port.longitude != null) out.push({ key: 'depart', label: 'Drone port', name: port.name, lat: Number(port.latitude), lon: Number(port.longitude) });
+    const fac = applied?.destinationId ? refs.data?.facilities.find((f) => f.id === applied.destinationId) : null;
+    const dropPt = est?.points.find((p) => p.drop) ?? null;
+    if (fac?.latitude != null && fac.longitude != null) out.push({ key: 'destination', label: 'Destination', name: fac.name, lat: Number(fac.latitude), lon: Number(fac.longitude) });
+    else if (dropPt) out.push({ key: 'destination', label: 'Destination', name: `Point de largage (WP ${dropPt.seq})`, lat: dropPt.lat, lon: dropPt.lon });
+    return out;
+  }, [ports, drone?.drone_port_id, portFilter, applied?.destinationId, refs.data, est]);
 
   // ---- vols en attente d'envoi (hors ligne) ----
   const queue = useSaveQueue();
@@ -548,6 +606,14 @@ export default function Pilotage() {
               {validated ? '✓ ' : '▲ '}{validated ? 'Préparation' : 'Préparation à valider'}
             </button>
           )}
+          <div className="ck-tabs" role="tablist" aria-label="Affichage du cockpit">
+            <button type="button" role="tab" aria-selected={tab === 'vol'} className={tab === 'vol' ? 'is-active' : ''} onClick={() => setTab('vol')}>
+              Vol{tab !== 'vol' && (level === 'warn' || level === 'danger') && <i className={`ck-tab-badge is-${level}`} aria-label={level === 'danger' ? 'alerte' : 'attention'} />}
+            </button>
+            <button type="button" role="tab" aria-selected={tab === 'tw'} className={tab === 'tw' ? 'is-active' : ''} onClick={() => setTab('tw')}>
+              Trafic & météo{tab !== 'tw' && twLevel && <i className={`ck-tab-badge is-${twLevel}`} aria-label={twLevel === 'danger' ? 'alerte' : 'attention'} />}
+            </button>
+          </div>
         </div>
         <div className="ck-annun">
           {testMode && <span className="ck-ann is-test" title={autoTest ? (t.simulated ? 'Simulateur détecté (SITL)' : 'Carte de vol inconnue : simulateur probable') : 'Mode essai choisi'}>ESSAI · RIEN N'EST ENREGISTRÉ</span>}
@@ -575,7 +641,32 @@ export default function Pilotage() {
       </header>
 
       {/* ================= tableau de bord ================= */}
-      {!hasTelemetry ? (
+      {tab === 'tw' ? (
+        <TrafficWeather
+          strip={(
+            <>
+              <span className={`ck-strip-state is-${level ?? 'off'}`}>{!cmp ? (hasTelemetry ? 'STANDBY' : 'SANS TÉLÉMÉTRIE') : level === 'ok' ? 'NOMINAL' : level === 'warn' ? 'ATTENTION' : 'ALERTE'}</span>
+              <span>{PHASE_LABELS[phase]}</span>
+              {next && <span>WP {next.seq} · {num(Math.max(0, next.km - (cmp?.progressKm ?? 0)), 1)} km{flight?.takeoffAt ? ` · ≈ ${hm(projAt(next.estRel))}` : ''}</span>}
+              {flight?.takeoffAt && cmp?.projectedLandingAt && <span>atterrissage {hm(cmp.projectedLandingAt)}</span>}
+              {cmp?.marginPct != null && <span style={{ color: levelColor(marginLevel) }}>marge {num(cmp.marginPct, 1)} %</span>}
+              {cmp?.deviationPct != null && <span style={{ color: levelColor(devLevel(cmp.deviationPct)) }}>écart {signed(cmp.deviationPct)} %</span>}
+              {t.mainV != null && <span>{num(t.mainV, 1)} V</span>}
+              <button type="button" className="ck-btn" onClick={() => setTab('vol')}>Vue de vol</button>
+            </>
+          )}
+          own={own}
+          ownRoute={(est?.points ?? mission?.filter((m) => m.lat || m.lon) ?? []).map((p) => ({ lat: p.lat, lon: p.lon }))}
+          drop={(() => { const d = est?.points.find((p) => p.drop); return d ? { lat: d.lat, lon: d.lon } : null; })()}
+          items={traffic}
+          sites={sites}
+          wind={windNow}
+          est={est}
+          currentRow={cmp?.currentRow ?? null}
+          winds={winds}
+          timeAt={(rel) => (flight?.takeoffAt ? projAt(rel) : null)}
+        />
+      ) : !hasTelemetry ? (
         <div className="ck-wait">
           <div className="ck-radar"><span /></div>
           <div className="ck-wait-text">
@@ -784,7 +875,7 @@ Dossier des tlogs (secours) : ${logDir}` : ''}`}>{status?.message ?? 'Démarrage
             </>
           )}
         </div>
-        {(cmp?.reasons.length || otherError || estimate.status === 'erreur' || t.missionStale || queue.errors.length || linkError || gps.error) ? (
+        {(cmp?.reasons.length || otherError || estimate.status === 'erreur' || t.missionStale || queue.errors.length || linkError || gps.error || twLevel) ? (
           <ul className="ck-ticker is-alerts" role="alert">
             {t.missionStale && <li className="is-warn">▲ Nouveau plan écrit dans le drone : cliquez « Read » dans Mission Planner (onglet Plan) pour que l'application le lise</li>}
             {cmp?.reasons.map((x, i) => <li key={`${x.level}-${i}`} className={`is-${x.level}`}>{x.level === 'danger' ? '■' : '▲'} {x.text}</li>)}
@@ -793,6 +884,10 @@ Dossier des tlogs (secours) : ${logDir}` : ''}`}>{status?.message ?? 'Démarrage
             {queue.errors.map((e) => <li key={e} className="is-warn">▲ Envoi refusé : {e}</li>)}
             {linkError && <li className="is-warn">▲ {linkError}</li>}
             {gps.error && <li className="is-warn">▲ {gps.error}</li>}
+            {traffic.filter((x) => x.level === 'warn' || x.level === 'danger').map((x) => (
+              <li key={x.f.user_id} className={`is-${x.level}`}>{x.level === 'danger' ? '■' : '▲'} Trafic : {x.f.drone_code} à {num(x.distKm ?? 0, 1)} km{x.dAlt != null ? ` (${x.dAlt >= 0 ? '+' : '−'}${num(Math.abs(Math.round(x.dAlt)))} m)` : ''}{x.gps ? '' : ', position estimée'}</li>
+            ))}
+            {(windNow.check?.level === 'warn' || windNow.check?.level === 'danger') && <li className={`is-${windNow.check.level}`}>{windNow.check.level === 'danger' ? '■' : '▲'} {windNow.check.text}</li>}
           </ul>
         ) : (
           <ul className="ck-ticker" aria-live="polite">

@@ -39,7 +39,7 @@
 }
 .ck * { box-sizing: border-box; }
 .ck > .ck-top { grid-row: 1; }
-.ck > .ck-grid, .ck > .ck-wait { grid-row: 2; }
+.ck > .ck-grid, .ck > .ck-wait, .ck > .ck-tw { grid-row: 2; }
 .ck > .ck-foot { grid-row: 3; }
 .ck-danger { background: radial-gradient(1400px 520px at 50% -12%, rgba(255, 77, 79, 0.14), transparent 70%), #10080b; }
 
@@ -581,6 +581,115 @@
 .ck-save-queued { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-left: 2px solid var(--ck-warn); color: var(--ck-warn); font-weight: 600; }
 .ck-save-queued .ck-dim { font-weight: 400; }
 
+/* ------------------------------------------------------------------ onglets (vue de vol / trafic et météo) */
+.ck-tabs { display: inline-flex; padding: 2px; border: 1px solid var(--ck-border-2); border-radius: 8px; background: rgba(255, 255, 255, 0.02); }
+.ck-tabs button {
+  position: relative; display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 12px; border: 0; border-radius: 6px; background: transparent;
+  color: var(--ck-dim); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap;
+}
+.ck-tabs button:hover { color: var(--ck-text); }
+.ck-tabs button.is-active { color: #041018; background: var(--ck-real); }
+.ck-tabs button:focus-visible { outline: 2px solid var(--ck-real); outline-offset: 2px; }
+.ck-tab-badge { width: 8px; height: 8px; border-radius: 50%; }
+.ck-tab-badge.is-warn { background: var(--ck-warn); }
+.ck-tab-badge.is-danger { background: var(--ck-danger); animation: ck-blink 1s ease-in-out infinite; }
+
+/* ------------------------------------------------------------------ onglet trafic et météo */
+.ck-tw {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) minmax(290px, 0.75fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-areas: 'strip strip strip' 'traffic col sites';
+  gap: 10px;
+  min-height: 0;
+}
+.ck-tw-strip {
+  grid-area: strip; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 22px;
+  padding: 6px 12px; border: 1px solid var(--ck-border); border-radius: 8px; background: var(--ck-panel);
+  font-size: 15px; color: var(--ck-soft); white-space: nowrap;
+}
+.ck-tw-strip .ck-btn { margin-left: auto; }
+.ck-strip-state { font-weight: 700; letter-spacing: 0.08em; padding: 2px 10px; border-radius: 6px; color: var(--ck-dim); border: 1px solid var(--ck-border-2); }
+.ck-strip-state.is-ok { color: var(--ck-ok); border-color: rgba(53, 208, 127, 0.4); }
+.ck-strip-state.is-warn { color: #1c1200; background: var(--ck-warn); border-color: var(--ck-warn); }
+.ck-strip-state.is-danger { color: #fff; background: var(--ck-danger); border-color: var(--ck-danger); animation: ck-pulse-danger 1.2s ease-in-out infinite; }
+.ck-tw-traffic { grid-area: traffic; }
+.ck-tw-col { grid-area: col; display: flex; flex-direction: column; gap: 10px; min-height: 0; min-width: 0; }
+.ck-tw-sites { grid-area: sites; gap: 12px; overflow: auto; scrollbar-width: thin; }
+.ck-tw-wind { flex: none; }
+.ck-tw-route { flex: 1 1 0; }
+
+.ck-scope { position: relative; flex: 1 1 0; min-height: 180px; display: grid; place-items: center; }
+.ck-scope svg { width: 100%; height: 100%; max-height: 100%; }
+/* radar : balayage rotatif, échos allumés au passage du balayage, écho en alerte rouge qui pulse */
+.ck-blip { fill: none; stroke: currentColor; stroke-width: 2; }
+.ck-blip.is-danger { transform-box: fill-box; transform-origin: center; animation: ck-blip-danger 1s ease-out infinite; }
+@keyframes ck-blip-danger { from { transform: scale(0.8); opacity: 0.9; } to { transform: scale(3.4); opacity: 0; } }
+.ck-radar-km { fill: #2fe0a8; opacity: 0.6; }
+.ck-radar-brg { fill: #2fe0a8; opacity: 0.55; font-size: 11px; }
+.ck-radar-brg.is-card { opacity: 0.95; font-weight: 700; font-size: 13px; }
+.ck-scope-legend { position: absolute; left: 2px; bottom: 2px; display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--ck-dim); pointer-events: none; }
+.ck-scope-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
+.ck-scope-legend i.is-vec { height: 2px; background: var(--ck-soft); }
+.ck-tw-none { padding: 10px 2px 2px; color: var(--ck-dim); font-size: 14px; border-top: 1px solid var(--ck-border); }
+.ck-tw-list { list-style: none; margin: 0; padding: 6px 0 0; display: flex; flex-direction: column; gap: 4px; max-height: 34%; overflow: auto; border-top: 1px solid var(--ck-border); scrollbar-width: thin; }
+.ck-tw-list li {
+  display: grid; grid-template-columns: 10px auto 1fr auto; grid-template-rows: auto auto; column-gap: 10px; align-items: baseline;
+  padding: 5px 8px; border-radius: 6px; background: rgba(255, 255, 255, 0.02);
+}
+.ck-tw-list li > i { width: 8px; height: 8px; border-radius: 50%; align-self: center; }
+.ck-tw-list li b { font-size: 16px; }
+.ck-tw-list li small { grid-column: 2 / -1; font-size: 12px; color: var(--ck-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ck-tw-list li.is-warn { box-shadow: inset 2px 0 0 var(--ck-warn); }
+.ck-tw-list li.is-danger { box-shadow: inset 2px 0 0 var(--ck-danger); background: rgba(255, 77, 79, 0.08); }
+.ck-tw-dist { font-size: 16px; font-weight: 600; justify-self: end; }
+.ck-tw-list li.is-warn .ck-tw-dist { color: var(--ck-warn); }
+.ck-tw-list li.is-danger .ck-tw-dist { color: var(--ck-danger); }
+.ck-tw-alt { font-size: 13px; color: var(--ck-soft); min-width: 56px; text-align: right; }
+
+.ck-tw-windbody { display: grid; grid-template-columns: minmax(130px, 0.8fr) minmax(0, 1.2fr); gap: 16px; align-items: center; }
+.ck-rose { width: 100%; max-height: 190px; }
+.ck-tw-windvals { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.ck-tw-check { font-size: 13px; font-weight: 600; line-height: 1.3; }
+.ck-tw-check.is-warn { color: var(--ck-warn); }
+.ck-tw-check.is-danger { color: var(--ck-danger); }
+
+.ck-tw-routebody { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; }
+.ck-tw-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 14px; }
+.ck-tw-table thead { position: sticky; top: 0; background: var(--ck-panel); }
+.ck-tw-table th, .ck-tw-table td { padding: 5px 8px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--ck-border); }
+.ck-tw-table thead th { font-size: 12px; font-weight: 500; color: var(--ck-dim); }
+.ck-tw-table thead th.is-est { color: var(--ck-est); }
+.ck-tw-table thead th.is-real { color: var(--ck-real); }
+.ck-tw-table th:first-child { text-align: left; }
+.ck-tw-table tbody th { font-weight: 600; }
+.ck-tw-table tbody th em { font-style: normal; font-size: 11px; color: var(--ck-drop); }
+.ck-tw-table td.is-real { color: #7fd3f2; font-weight: 600; }
+.ck-tw-table tr.is-done { opacity: 0.55; }
+.ck-tw-table tr.is-current th, .ck-tw-table tr.is-current td { background: rgba(20, 169, 221, 0.1); }
+
+.ck-site { display: flex; flex-direction: column; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--ck-border); }
+.ck-site:last-child { border-bottom: 0; }
+.ck-site > header { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.ck-site > header b { font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ck-site-label { font-size: 12px; color: var(--ck-dim); white-space: nowrap; }
+.ck-site-verdict { margin-left: auto; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 700; white-space: nowrap; border: 1px solid currentColor; }
+.ck-site-verdict.is-ok { color: var(--ck-ok); }
+.ck-site-verdict.is-warn { color: var(--ck-warn); }
+.ck-site-verdict.is-danger { color: var(--ck-danger); }
+.ck-site-now { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.ck-site-hours { width: 100%; border-collapse: collapse; font-size: 13px; }
+.ck-site-hours th, .ck-site-hours td { padding: 3px 4px; text-align: right; white-space: nowrap; }
+.ck-site-hours th, .ck-tw-table tbody th { background: transparent; }
+.ck-tw-table thead th { background: var(--ck-panel); }
+.ck-site-hours thead th { font-size: 11px; font-weight: 500; color: var(--ck-dim); }
+.ck-site-hours tbody th { text-align: left; color: var(--ck-soft); font-weight: 600; }
+.ck-site-hours td:last-child { text-align: left; }
+.ck-site-hours td i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; background: var(--ck-ok); }
+.ck-site-hours tr.is-warn td i { background: var(--ck-warn); }
+.ck-site-hours tr.is-danger td i { background: var(--ck-danger); }
+
 /* ------------------------------------------------------------------ écrans plus petits */
 @media (max-width: 1500px), (max-height: 900px) {
   .ck-readout.is-lg .ck-readout-value { font-size: 40px; }
@@ -596,6 +705,13 @@
   .ck-readout.is-sm .ck-readout-value { font-size: 18px; }
   .ck-id-code { font-size: 24px; }
   .ck-phase-name { font-size: 11px; }
+  .ck-tw-strip { font-size: 13px; }
+  .ck-top { gap: 12px; }
+  .ck-ann { padding: 3px 8px; font-size: 11px; letter-spacing: 0.03em; }
+  .ck-master { min-width: 0; padding: 8px 12px; }
+  .ck-tabs button { padding: 4px 9px; font-size: 12px; }
+  .ck-tw-windbody { grid-template-columns: minmax(110px, 0.7fr) minmax(0, 1.3fr); }
+  .ck-tw-table { font-size: 12.5px; }
 }
 @media (max-width: 1200px) {
   .ck { overflow: auto; }
@@ -603,6 +719,7 @@
   .ck-phases { grid-column: 1 / -1; }
   .ck-grid { grid-template-columns: 1fr 1fr; grid-template-areas: 'points right' 'center center'; grid-template-rows: minmax(420px, auto) auto; }
   .ck-chart-panel { min-height: 240px; }
+  .ck-tw { grid-template-columns: 1fr 1fr; grid-template-areas: 'strip strip' 'traffic col' 'sites sites'; grid-template-rows: auto minmax(460px, auto) auto; }
 }
 
 @media (prefers-reduced-motion: reduce) {

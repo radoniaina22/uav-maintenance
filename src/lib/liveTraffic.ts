@@ -5,7 +5,7 @@ import type { LiveFlight } from './types';
 import type { WindpathLive } from './windpath';
 
 /** Une ligne sans mise à jour depuis 10 min n'est plus affichée */
-const STALE_MS = 10 * 60_000;
+export const STALE_MS = 10 * 60_000;
 /** Après l'arrivée, la ligne reste visible 2 min puis est supprimée */
 const ARRIVED_KEEP_MS = 2 * 60_000;
 
@@ -22,24 +22,11 @@ interface Options {
 }
 
 /**
- * Vols en cours du drone port (table live_flights, temps réel Supabase) :
- *  - partage l'état du vol de ce laptop, reçu de la passerelle WindPath (`share`) ;
- *  - reçoit les vols des autres laptops et les transmet à WindPath (message `traffic`).
- * La visibilité par drone port est assurée par la base (RLS), pas par ce filtre.
+ * Vols en cours (table live_flights) : chargement puis temps réel Supabase, par user_id.
+ * `portId` = drone port affiché ('' = tous ceux que la base laisse voir : RLS).
  */
-export function useLiveTraffic({ portId, droneId, dronePortId, droneCode, userId, ready, post }: Options) {
+export function useLiveFlights(portId: string): Record<string, LiveFlight> {
   const [flights, setFlights] = useState<Record<string, LiveFlight>>({});
-  const [shared, setShared] = useState(false);
-  const [shareError, setShareError] = useState<string | null>(null);
-  const [hasMission, setHasMission] = useState(false);
-  const busy = useRef(false);
-  const lastLive = useRef<WindpathLive | null>(null);
-  const ownRow = useRef<LiveFlight | null>(null);
-  ownRow.current = flights[userId] ?? null;
-  /** l'application GCS de ce compte partage la position GPS du drone : elle a la priorité */
-  const gpsActive = () => ownRow.current?.source === 'gps' && Date.now() - Date.parse(ownRow.current.updated_at) < 30000;
-  const arrivedAt = useRef<number | null>(null);
-
   // vols en cours : chargement puis temps réel
   useEffect(() => {
     let alive = true;
@@ -50,7 +37,7 @@ export function useLiveTraffic({ portId, droneId, dronePortId, droneCode, userId
     void q.then(({ data }) => { if (alive) setFlights(Object.fromEntries(((data ?? []) as LiveFlight[]).map((f) => [f.user_id, f]))); });
     const filter = portId ? { filter: `drone_port_id=eq.${portId}` } : {};
     const onRow = (p: RealtimePostgresChangesPayload<LiveFlight>) => { if (p.new && 'user_id' in p.new) keep(p.new as LiveFlight); };
-    const ch = supabase.channel(`live-flights-${portId || 'all'}`)
+    const ch = supabase.channel(`live-flights-${portId || 'all'}-${Math.random().toString(36).slice(2, 8)}`)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'live_flights', ...filter }, onRow)
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'live_flights', ...filter }, onRow)
       // suppressions : non filtrables par colonne, seule la clé (user_id) est transmise
@@ -59,6 +46,28 @@ export function useLiveTraffic({ portId, droneId, dronePortId, droneCode, userId
       .subscribe();
     return () => { alive = false; void supabase.removeChannel(ch); };
   }, [portId]);
+
+  return flights;
+}
+
+/**
+ * Vols en cours du drone port (table live_flights, temps réel Supabase) :
+ *  - partage l'état du vol de ce laptop, reçu de la passerelle WindPath (`share`) ;
+ *  - reçoit les vols des autres laptops et les transmet à WindPath (message `traffic`).
+ * La visibilité par drone port est assurée par la base (RLS), pas par ce filtre.
+ */
+export function useLiveTraffic({ portId, droneId, dronePortId, droneCode, userId, ready, post }: Options) {
+  const flights = useLiveFlights(portId);
+  const [shared, setShared] = useState(false);
+  const [shareError, setShareError] = useState<string | null>(null);
+  const [hasMission, setHasMission] = useState(false);
+  const busy = useRef(false);
+  const lastLive = useRef<WindpathLive | null>(null);
+  const ownRow = useRef<LiveFlight | null>(null);
+  ownRow.current = flights[userId] ?? null;
+  /** l'application GCS de ce compte partage la position GPS du drone : elle a la priorité */
+  const gpsActive = () => ownRow.current?.source === 'gps' && Date.now() - Date.parse(ownRow.current.updated_at) < 30000;
+  const arrivedAt = useRef<number | null>(null);
 
   const removeOwn = useCallback(async () => {
     await supabase.from('live_flights').delete().eq('user_id', userId).eq('source', 'windpath');

@@ -67,7 +67,7 @@ export interface Weather {
 }
 const cache = new Map<string, { at: number; w: Weather }>();
 
-async function fetchWeather(lat: number, lon: number): Promise<Weather> {
+export async function fetchWeather(lat: number, lon: number): Promise<Weather> {
   const key = `v4:${lat.toFixed(3)},${lon.toFixed(3)}`;
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < 10 * 60_000) return hit.w;
