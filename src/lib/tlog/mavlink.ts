@@ -17,7 +17,13 @@ export interface TlogPacket {
 // CRC_EXTRA des messages décodés : un paquet dont le CRC est faux est ignoré (et la lecture se resynchronise).
 const CRC_EXTRA: Record<number, number> = {
   0: 50, // HEARTBEAT
+  1: 124, // SYS_STATUS
   2: 137, // SYSTEM_TIME
+  22: 220, // PARAM_VALUE
+  24: 24, // GPS_RAW_INT
+  27: 144, // RAW_IMU
+  29: 115, // SCALED_PRESSURE
+  30: 39, // ATTITUDE
   33: 104, // GLOBAL_POSITION_INT
   36: 222, // SERVO_OUTPUT_RAW
   40: 230, // MISSION_REQUEST
@@ -26,6 +32,7 @@ const CRC_EXTRA: Record<number, number> = {
   46: 11, // MISSION_ITEM_REACHED
   47: 153, // MISSION_ACK
   51: 196, // MISSION_REQUEST_INT
+  62: 183, // NAV_CONTROLLER_OUTPUT
   73: 38, // MISSION_ITEM_INT
   74: 20, // VFR_HUD
   147: 154, // BATTERY_STATUS
@@ -37,7 +44,13 @@ const CRC_EXTRA: Record<number, number> = {
 
 export const MSG = {
   HEARTBEAT: 0,
+  SYS_STATUS: 1,
   SYSTEM_TIME: 2,
+  PARAM_VALUE: 22,
+  GPS_RAW_INT: 24,
+  RAW_IMU: 27,
+  SCALED_PRESSURE: 29,
+  ATTITUDE: 30,
   GLOBAL_POSITION_INT: 33,
   SERVO_OUTPUT_RAW: 36,
   MISSION_REQUEST: 40,
@@ -46,6 +59,7 @@ export const MSG = {
   MISSION_ITEM_REACHED: 46,
   MISSION_ACK: 47,
   MISSION_REQUEST_INT: 51,
+  NAV_CONTROLLER_OUTPUT: 62,
   MISSION_ITEM_INT: 73,
   VFR_HUD: 74,
   BATTERY_STATUS: 147,
@@ -203,9 +217,66 @@ export const missionItemInt = (d: DataView): MissionItem & { targetSystem: numbe
 export const vfrHud = (d: DataView) => ({
   airspeed: d.getFloat32(0, true),
   groundspeed: d.getFloat32(4, true),
+  /** altitude AMSL (m) */
+  alt: d.getFloat32(8, true),
   climb: d.getFloat32(12, true),
+  /** cap (°, 0-359) */
+  heading: d.getInt16(16, true),
+  /** gaz (%) */
   throttle: d.getUint16(18, true),
 });
+
+/** ATTITUDE : angles (rad) et vitesses angulaires (rad/s), repère avion ; bootMs = horloge du drone */
+export const attitude = (d: DataView) => ({
+  bootMs: d.getUint32(0, true),
+  roll: d.getFloat32(4, true),
+  pitch: d.getFloat32(8, true),
+  yaw: d.getFloat32(12, true),
+  rollRate: d.getFloat32(16, true),
+  pitchRate: d.getFloat32(20, true),
+  yawRate: d.getFloat32(24, true),
+});
+
+/** NAV_CONTROLLER_OUTPUT : consignes du pilote automatique (avion) */
+export const navController = (d: DataView) => ({
+  /** inclinaison et assiette demandées (°) */
+  navRoll: d.getFloat32(0, true),
+  navPitch: d.getFloat32(4, true),
+  /** altitude visée − altitude (m) */
+  altError: d.getFloat32(8, true),
+  /** vitesse air visée − vitesse air (m/s) ; ArduPlane l'envoie ×100 (« incorrect units », PR#7933) */
+  aspdError: d.getFloat32(12, true) / 100,
+  xtrackError: d.getFloat32(16, true),
+  /** cap demandé et relèvement du point visé (°) */
+  navBearing: d.getInt16(20, true),
+  targetBearing: d.getInt16(22, true),
+  /** distance au point visé (m) */
+  wpDist: d.getUint16(24, true),
+});
+
+/** GPS_RAW_INT : type de fix (3 = 3D) et satellites */
+export const gpsRaw = (d: DataView) => ({
+  eph: d.getUint16(20, true),
+  fixType: d.getUint8(28),
+  satellites: d.getUint8(29),
+});
+
+/** RAW_IMU (ArduPilot : accélérations en milli-g, repère avion avant / droite / bas) */
+export const rawImu = (d: DataView) => ({ ax: d.getInt16(8, true), ay: d.getInt16(10, true), az: d.getInt16(12, true) });
+
+/** SCALED_PRESSURE : pression statique (hPa) */
+export const scaledPressure = (d: DataView) => ({ bootMs: d.getUint32(0, true), pressAbs: d.getFloat32(4, true) });
+
+/** PARAM_VALUE : nom (16 caractères au plus) et valeur */
+export const paramValue = (d: DataView) => {
+  let id = '';
+  for (let i = 8; i < 24; i++) {
+    const c = d.getUint8(i);
+    if (c === 0) break;
+    id += String.fromCharCode(c);
+  }
+  return { id, value: d.getFloat32(0, true) };
+};
 
 export const batteryStatus = (d: DataView) => {
   const v0 = d.getUint16(10, true);

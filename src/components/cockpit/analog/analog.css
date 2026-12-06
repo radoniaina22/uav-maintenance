@@ -1,0 +1,154 @@
+/* =====================================================================
+   Onglet « Instruments » de Pilotage : tableau de bord analogique réaliste.
+   Exception assumée au style sobre du cockpit (comme le radar) : texture du panneau, reliefs, reflets du
+   verre et voyants lumineux font partie de la reproduction des instruments.
+   ===================================================================== */
+.ck > .an { grid-row: 2; }
+.an {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 10px;
+  min-height: 0;
+}
+.an > .ck-tw-strip { grid-area: auto; }
+
+/* panneau peint noir « crinkle » : bruit fin + éclairage du haut */
+.an-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  padding: 12px 16px 14px;
+  border-radius: 10px;
+  background:
+    radial-gradient(120% 80% at 50% -10%, rgba(255, 255, 255, 0.07), transparent 60%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.1' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0.09 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"),
+    linear-gradient(180deg, #222326, #16171a 55%, #111214);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), inset 0 -2px 6px rgba(0, 0, 0, 0.6), 0 2px 10px rgba(0, 0, 0, 0.5);
+  border: 1px solid #000;
+}
+/* vis du panneau aux quatre coins */
+.an-panel::before, .an-panel::after {
+  content: '';
+  position: absolute;
+  top: 7px;
+  width: 9px; height: 9px; border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #a2a5ab, #45484d 55%, #121315);
+  box-shadow: 0 1px 1px rgba(0, 0, 0, 0.8), 0 0 0 1px #000;
+}
+.an-panel::before { left: 7px; }
+.an-panel::after { right: 7px; }
+
+/* ---- voyants (annunciator) ---- */
+.an-annun {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: linear-gradient(180deg, #0b0b0c, #151618);
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.9), 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.an-lamp {
+  min-width: 92px;
+  padding: 5px 10px;
+  border-radius: 3px;
+  border: 1px solid #000;
+  background: linear-gradient(180deg, #1c1d1f, #111213);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), inset 0 -1px 2px rgba(0, 0, 0, 0.7);
+  font: 700 12px/1.1 var(--ck-font);
+  letter-spacing: 0.1em;
+  text-align: center;
+  white-space: nowrap;
+  color: #3b3c3f;
+  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.8);
+  transition: background-color 0.12s, color 0.12s, box-shadow 0.12s;
+}
+.an-lamp.is-on { text-shadow: 0 0 6px currentColor; }
+.an-lamp.is-red.is-on { color: #fff1ef; background: linear-gradient(180deg, #e23a2c, #9e140c); box-shadow: 0 0 14px rgba(255, 60, 40, 0.55), inset 0 0 8px rgba(255, 200, 190, 0.35); }
+.an-lamp.is-amber.is-on { color: #2a1700; background: linear-gradient(180deg, #ffc247, #d98200); box-shadow: 0 0 14px rgba(255, 170, 40, 0.5), inset 0 0 8px rgba(255, 240, 200, 0.4); text-shadow: none; }
+.an-lamp.is-green.is-on { color: #6dff9a; background: linear-gradient(180deg, #0f2416, #0a1a10); box-shadow: 0 0 10px rgba(60, 255, 130, 0.25), inset 0 0 10px rgba(60, 255, 130, 0.2); }
+.an-lamp.is-white.is-on { color: #f4f6ff; background: linear-gradient(180deg, #1d2028, #14161b); box-shadow: inset 0 0 10px rgba(220, 230, 255, 0.15); }
+.an-lamp.is-red.is-on:not(:hover) { animation: an-flash 1s steps(2, jump-none) infinite; }
+@keyframes an-flash { 50% { filter: brightness(0.75); } }
+.an-test {
+  padding: 5px 10px;
+  border-radius: 50%/40%;
+  border: 1px solid #000;
+  background: radial-gradient(circle at 40% 30%, #4a4c50, #17181a);
+  color: #b9bcc2;
+  font: 700 11px var(--ck-font);
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  box-shadow: 0 2px 2px rgba(0, 0, 0, 0.8), inset 0 1px 0 rgba(255, 255, 255, 0.15);
+}
+.an-test:active { transform: translateY(1px); box-shadow: 0 1px 1px rgba(0, 0, 0, 0.8); }
+
+/* ---- disposition : six instruments 3 × 2, instruments « moteur » 2 × 3 à droite ---- */
+.an-stage {
+  flex: 1;
+  min-height: 0;
+  container-type: size;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.an-layout {
+  --s: min(calc((100cqh - 4px) / 2), calc((100cqw - 34px) / 4.3334));
+  display: flex;
+  gap: 30px;
+  align-items: center;
+}
+.an-six {
+  display: grid;
+  grid-template-columns: repeat(3, var(--s));
+  grid-template-rows: repeat(2, var(--s));
+}
+.an-side {
+  display: grid;
+  grid-template-columns: repeat(2, calc(var(--s) * 2 / 3));
+  grid-template-rows: repeat(3, calc(var(--s) * 2 / 3));
+  padding: 0;
+}
+.an-inst { position: relative; width: 100%; height: 100%; }
+.an-layer { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+/* couches composées à part : bouger une aiguille ne redessine ni le cadran ni le verre */
+.an-layer.is-live, .an-layer.is-top { will-change: transform; }
+
+/* ---- inscriptions des cadrans ---- */
+.an-layer text {
+  font-family: Bahnschrift, 'DIN Alternate', 'Arial Narrow', 'Roboto Condensed', sans-serif;
+  font-stretch: condensed;
+  fill: #f1efe6;
+  user-select: none;
+}
+.an-num { font-size: 17px; font-weight: 600; }
+.an-num.is-sm { font-size: 12px; font-weight: 500; }
+.an-num.is-xs { font-size: 8.5px; font-weight: 600; }
+.an-num.is-lg { font-size: 21px; font-weight: 600; }
+.an-num.is-gauge { font-size: 20px; font-weight: 600; }
+.an-num.is-clock { font-size: 19px; font-weight: 600; }
+.an-title { font-size: 8.5px; font-weight: 600; letter-spacing: 0.14em; fill: #d9d6cb; }
+.an-title.is-gauge { font-size: 14px; letter-spacing: 0.1em; }
+.an-unit { font-size: 9px; font-weight: 500; letter-spacing: 0.08em; fill: #cfccc0; }
+.an-unit.is-gauge { font-size: 14px; }
+.an-label { font-size: 6.6px; font-weight: 500; letter-spacing: 0.1em; fill: #bdbab0; }
+.an-label.is-xs { font-size: 5.4px; }
+.an-label.is-gauge { font-size: 12px; }
+.an-window { font-size: 12px; font-weight: 600; fill: #f1efe6; letter-spacing: 0.04em; }
+.an-window.is-sm { font-size: 10px; }
+.an-window.is-gauge { font-size: 16px; }
+.an-drum-text { font-weight: 600; fill: #f4f2ea; }
+.an-flag-text { font-size: 10px; font-weight: 800; letter-spacing: 0.08em; }
+.an-knob-text { font-size: 7px; font-weight: 700; fill: #9da0a6 !important; }
+
+@media (max-width: 1500px), (max-height: 860px) {
+  .an-lamp { min-width: 74px; padding: 4px 7px; font-size: 11px; }
+  .an-layout { gap: 18px; --s: min(calc((100cqh - 4px) / 2), calc((100cqw - 22px) / 4.3334)); }
+  .an-panel { padding: 8px 10px 10px; gap: 8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .an-lamp.is-red.is-on:not(:hover) { animation: none; }
+}

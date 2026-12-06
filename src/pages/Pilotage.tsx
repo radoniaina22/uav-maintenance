@@ -32,6 +32,9 @@ import {
 } from '../components/cockpit/FlightPrep';
 import type { Prep, PrepRefs } from '../components/cockpit/FlightPrep';
 import { PIPER_VOICES, onSpeaking, setVoiceSettings, speak, stopSpeaking, usePiperVoices, useVoiceSettings, voiceEngine } from '../lib/voice';
+import { InstrumentFeed } from '../lib/tlog/instruments';
+import { AnalogPanel } from '../components/cockpit/analog/AnalogPanel';
+import type { AnalogInfo, AnalogSource } from '../components/cockpit/analog/engine';
 import '../components/cockpit/cockpit.css';
 
 /** Seuil du failsafe batterie (BATT_LOW_VOLT), identique à WindPath (LOW_BATTERY_FAILSAFE_V) */
@@ -98,6 +101,8 @@ export default function Pilotage() {
   const bridge = gcsBridge();
   const [mode, setMode] = useState<'direct' | 'rejeu'>(bridge ? 'direct' : 'rejeu');
   const tracker = useRef(new FlightTracker());
+  /** dernières valeurs brutes pour les instruments analogiques (onglet Instruments) */
+  const feed = useRef(new InstrumentFeed());
   const events = useRef<FlightEvent[]>([]);
   const files = useRef<string[]>([]);
   const replay = useRef<ReplaySource | null>(null);
@@ -112,7 +117,7 @@ export default function Pilotage() {
   const [showTable, setShowTable] = useState(false);
   const [showPrep, setShowPrep] = useState(false);
   /** onglet affiché : vue de vol, ou trafic et météo */
-  const [tab, setTab] = useState<'vol' | 'tw'>('vol');
+  const [tab, setTab] = useState<'vol' | 'tw' | 'inst'>('vol');
   /** préparation en cours d'édition, et celle validée (utilisée pour l'estimation et l'enregistrement) */
   const [prep, setPrep] = useState<Prep | null>(null);
   const [applied, setApplied] = useState<Prep | null>(null);
@@ -140,6 +145,7 @@ export default function Pilotage() {
     setLinkError(null);
     setSessionChoice('');
     prepFor.current = '';
+    feed.current = new InstrumentFeed();
     tracker.current = new FlightTracker({
       onEvent: (e) => {
         events.current.push(e);
@@ -150,7 +156,10 @@ export default function Pilotage() {
 
   const sink = useMemo<PacketSink>(() => ({
     file: (name) => { files.current.push(name); },
-    packet: (p) => tracker.current.push(p),
+    packet: (p) => {
+      tracker.current.push(p);
+      feed.current.push(p, tracker.current.sysid);
+    },
   }), []);
 
   useEffect(() => {
@@ -585,6 +594,38 @@ export default function Pilotage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasTelemetry, mission, est, landed, flight?.takeoffAt, t.pos?.lat, t.pos?.lon, t.relAlt, phase, next?.seq, cmp?.delayS, cmp?.projectedLandingAt]);
   const gps = useGpsShare({ enabled: mode === 'direct' && !testMode, userId: session.user.id, droneId, dronePortId: drone?.drone_port_id ?? null, live: gpsLive });
+  // ---- onglet Instruments : état lu à chaque image par les instruments analogiques ----
+  const analogInfo = useRef<AnalogInfo | null>(null);
+  analogInfo.current = {
+    mode: t.mode,
+    phase,
+    armed: t.armed,
+    // vol stationnaire (modes Q*) ou décollage / atterrissage VTOL d'une mission
+    vtol: !!t.mode?.startsWith('Q') || (!!live && (phase === 'decollage' || phase === 'atterrissage')),
+    mission: mission ?? null,
+    wp: t.wp,
+    takeoffAt: flight?.takeoffAt ?? null,
+    landedAt: landed ? flight?.disarmedAt ?? null : null,
+    lowVolt: FAILSAFE_V,
+  };
+  const analogSrc = useMemo<AnalogSource>(() => ({
+    feed: () => feed.current,
+    info: () => analogInfo.current!,
+    // horloge des paquets : celle du PC en direct, l'heure simulée en rejeu
+    clock: () => (mode === 'rejeu' ? replay.current?.simTime ?? Date.now() : Date.now()),
+    speed: () => (mode === 'rejeu' && replay.current?.playing ? replay.current.speed : 1),
+  }), [mode]);
+  const strip = (
+    <>
+      <span className={`ck-strip-state is-${level ?? 'off'}`}>{!cmp ? (hasTelemetry ? 'STANDBY' : 'SANS TÉLÉMÉTRIE') : level === 'ok' ? 'NOMINAL' : level === 'warn' ? 'ATTENTION' : 'ALERTE'}</span>
+      <span>{PHASE_LABELS[phase]}</span>
+      {next && <span>WP {next.seq} · {num(Math.max(0, next.km - (cmp?.progressKm ?? 0)), 1)} km{flight?.takeoffAt ? ` · ≈ ${hm(projAt(next.estRel))}` : ''}</span>}
+      {flight?.takeoffAt && cmp?.projectedLandingAt && <span>atterrissage {hm(cmp.projectedLandingAt)}</span>}
+      {cmp?.marginPct != null && <span style={{ color: levelColor(marginLevel) }}>marge {num(cmp.marginPct, 1)} %</span>}
+      {cmp?.deviationPct != null && <span style={{ color: levelColor(devLevel(cmp.deviationPct)) }}>écart {signed(cmp.deviationPct)} %</span>}
+      {t.mainV != null && <span>{num(t.mainV, 1)} V</span>}
+    </>
+  );
   const openFlight = (id: string, crm: boolean) => { window.open(`#/vols/${id}${crm ? '/crm' : ''}`, '_blank'); };
 
   return (
@@ -612,6 +653,9 @@ export default function Pilotage() {
             </button>
             <button type="button" role="tab" aria-selected={tab === 'tw'} className={tab === 'tw' ? 'is-active' : ''} onClick={() => setTab('tw')}>
               Trafic & météo{tab !== 'tw' && twLevel && <i className={`ck-tab-badge is-${twLevel}`} aria-label={twLevel === 'danger' ? 'alerte' : 'attention'} />}
+            </button>
+            <button type="button" role="tab" aria-selected={tab === 'inst'} className={tab === 'inst' ? 'is-active' : ''} onClick={() => setTab('inst')}>
+              Instruments
             </button>
           </div>
         </div>
@@ -643,18 +687,7 @@ export default function Pilotage() {
       {/* ================= tableau de bord ================= */}
       {tab === 'tw' ? (
         <TrafficWeather
-          strip={(
-            <>
-              <span className={`ck-strip-state is-${level ?? 'off'}`}>{!cmp ? (hasTelemetry ? 'STANDBY' : 'SANS TÉLÉMÉTRIE') : level === 'ok' ? 'NOMINAL' : level === 'warn' ? 'ATTENTION' : 'ALERTE'}</span>
-              <span>{PHASE_LABELS[phase]}</span>
-              {next && <span>WP {next.seq} · {num(Math.max(0, next.km - (cmp?.progressKm ?? 0)), 1)} km{flight?.takeoffAt ? ` · ≈ ${hm(projAt(next.estRel))}` : ''}</span>}
-              {flight?.takeoffAt && cmp?.projectedLandingAt && <span>atterrissage {hm(cmp.projectedLandingAt)}</span>}
-              {cmp?.marginPct != null && <span style={{ color: levelColor(marginLevel) }}>marge {num(cmp.marginPct, 1)} %</span>}
-              {cmp?.deviationPct != null && <span style={{ color: levelColor(devLevel(cmp.deviationPct)) }}>écart {signed(cmp.deviationPct)} %</span>}
-              {t.mainV != null && <span>{num(t.mainV, 1)} V</span>}
-              <button type="button" className="ck-btn" onClick={() => setTab('vol')}>Vue de vol</button>
-            </>
-          )}
+          strip={<>{strip}<button type="button" className="ck-btn" onClick={() => setTab('vol')}>Vue de vol</button></>}
           own={own}
           ownRoute={(est?.points ?? mission?.filter((m) => m.lat || m.lon) ?? []).map((p) => ({ lat: p.lat, lon: p.lon }))}
           drop={(() => { const d = est?.points.find((p) => p.drop); return d ? { lat: d.lat, lon: d.lon } : null; })()}
@@ -666,6 +699,9 @@ export default function Pilotage() {
           winds={winds}
           timeAt={(rel) => (flight?.takeoffAt ? projAt(rel) : null)}
         />
+      ) : tab === 'inst' && hasTelemetry ? (
+        <AnalogPanel src={analogSrc} linkLost={linkLost} testMode={testMode}
+          strip={<>{strip}<button type="button" className="ck-btn" onClick={() => setTab('vol')}>Vue de vol</button></>} />
       ) : !hasTelemetry ? (
         <div className="ck-wait">
           <div className="ck-radar"><span /></div>
