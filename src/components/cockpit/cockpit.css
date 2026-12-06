@@ -39,7 +39,7 @@
 }
 .ck * { box-sizing: border-box; }
 .ck > .ck-top { grid-row: 1; }
-.ck > .ck-grid, .ck > .ck-wait, .ck > .ck-tw { grid-row: 2; }
+.ck > .ck-grid, .ck > .ck-wait, .ck > .ck-tw, .ck > .ck-hl { grid-row: 2; }
 .ck > .ck-foot { grid-row: 3; }
 .ck-danger { background: radial-gradient(1400px 520px at 50% -12%, rgba(255, 77, 79, 0.14), transparent 70%), #10080b; }
 
@@ -725,3 +725,75 @@
 @media (prefers-reduced-motion: reduce) {
   .ck *, .ck *::before, .ck *::after { animation: none !important; transition: none !important; }
 }
+
+/* ------------------------------------------------------------------ onglet santé du drone */
+.ck-hl {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: auto minmax(0, auto) minmax(0, 1fr);
+  grid-template-areas: 'strip strip strip' 'vib ekf mot' 'log log log';
+  gap: 10px;
+  min-height: 0;
+}
+.ck-hl > .ck-tw-strip { grid-area: strip; }
+.ck-hl-vib { grid-area: vib; }
+.ck-hl-ekf { grid-area: ekf; }
+.ck-hl-mot { grid-area: mot; }
+.ck-hl-log { grid-area: log; min-height: 0; overflow: auto; scrollbar-width: thin; }
+.ck-hl .lvl-ok { color: var(--ck-ok); }
+.ck-hl .lvl-warn { color: var(--ck-warn); }
+.ck-hl .lvl-danger { color: var(--ck-danger); }
+.ck-hl-bars { display: flex; flex-direction: column; gap: 10px; padding: 4px 0 8px; }
+.ck-hl-bar { display: grid; grid-template-columns: 112px minmax(0, 1fr) 96px; align-items: center; gap: 12px; }
+.ck-hl-bar.is-old, .ck-hl-esc tr.is-old { opacity: 0.45; }
+.ck-hl-bar-label { font-size: 15px; color: var(--ck-soft); }
+.ck-hl-track { position: relative; height: 14px; border-radius: 3px; background: rgba(255, 255, 255, 0.05); overflow: hidden; }
+.ck-hl-zone { position: absolute; top: 0; bottom: 0; }
+.ck-hl-zone.is-warn { background: rgba(245, 166, 35, 0.16); }
+.ck-hl-zone.is-danger { background: rgba(255, 77, 79, 0.2); }
+.ck-hl-fill { position: absolute; left: 0; top: 3px; bottom: 3px; border-radius: 2px; background: var(--ck-real); transition: width .4s ease; }
+.ck-hl-fill.is-warn { background: var(--ck-warn); }
+.ck-hl-fill.is-danger { background: var(--ck-danger); }
+.ck-hl-val { font-size: 22px; font-weight: 600; text-align: right; }
+.ck-hl-val small { font-size: 12px; margin-left: 4px; color: var(--ck-dim); font-weight: 400; }
+.ck-hl-sub { grid-column: 2 / -1; font-size: 12px; color: var(--ck-dim); }
+.ck-hl-figs { display: flex; flex-wrap: wrap; gap: 10px 28px; padding: 8px 0; border-top: 1px solid var(--ck-border); }
+.ck-hl-figs div { display: flex; flex-direction: column; gap: 2px; }
+.ck-hl-figs span { font-size: 13px; color: var(--ck-dim); }
+.ck-hl-figs strong { font-size: 24px; font-weight: 600; }
+.ck-hl-note { margin: 6px 0 0; font-size: 12.5px; line-height: 1.4; color: var(--ck-dim); }
+.ck-hl-empty { margin: 8px 0; font-size: 14px; color: var(--ck-dim); }
+.ck-hl-esc { width: 100%; border-collapse: collapse; font-size: 15px; }
+.ck-hl-esc th, .ck-hl-esc td { padding: 5px 6px; text-align: right; border-bottom: 1px solid var(--ck-border); }
+.ck-hl-esc thead th { font-size: 12px; font-weight: 400; color: var(--ck-dim); }
+.ck-hl-esc tbody th { text-align: left; color: var(--ck-soft); }
+.ck-hl-active { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.ck-hl-active li { display: flex; gap: 12px; align-items: baseline; padding: 8px 12px; border-radius: 6px; font-size: 17px; }
+.ck-hl-active li b { font-size: 13px; letter-spacing: 0.08em; padding: 1px 8px; border-radius: 4px; }
+.ck-hl-active li.is-warn { background: rgba(245, 166, 35, 0.1); }
+.ck-hl-active li.is-warn b { background: var(--ck-warn); color: #1c1200; }
+.ck-hl-active li.is-danger { background: rgba(255, 77, 79, 0.12); }
+.ck-hl-active li.is-danger b { background: var(--ck-danger); color: #fff; }
+.ck-hl-events { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; font-size: 14px; }
+.ck-hl-events li { display: grid; grid-template-columns: 80px 1fr; gap: 10px; padding: 3px 4px; color: var(--ck-soft); }
+.ck-hl-events li time { color: var(--ck-dim); }
+.ck-hl-events li.is-warn span { color: var(--ck-warn); }
+.ck-hl-events li.is-danger span { color: var(--ck-danger); }
+@media (max-width: 1400px) {
+  .ck-hl-bar { grid-template-columns: 92px minmax(0, 1fr) 84px; gap: 8px; }
+  .ck-hl-val { font-size: 18px; }
+  .ck-hl-note { font-size: 11.5px; }
+  .ck-hl-esc { font-size: 13px; }
+}
+/* constats de santé dans le bilan */
+.ck-hf { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; border-top: 1px solid var(--ck-border); }
+.ck-hf h4 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ck-soft); }
+.ck-hf-ok { margin: 0; font-size: 14px; color: var(--ck-ok); }
+.ck-hf ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.ck-hf li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 8px 6px 10px; border-radius: 6px; border-left: 3px solid var(--ck-dim); background: rgba(255, 255, 255, 0.03); }
+.ck-hf li.is-warn { border-left-color: var(--ck-warn); }
+.ck-hf li.is-danger { border-left-color: var(--ck-danger); }
+.ck-hf li div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ck-hf li strong { font-size: 14px; }
+.ck-hf li span { font-size: 12.5px; color: var(--ck-dim); }
+.ck-hf li .ck-btn { flex: none; }

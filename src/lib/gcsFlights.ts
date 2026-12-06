@@ -3,7 +3,8 @@
 //    même si l'envoi est rejoué ou fait depuis deux postes.
 //  - Sans réseau, l'envoi est mis en file d'attente sur le poste (localStorage) et rejoué automatiquement.
 //  - Avec le vol sont gardés l'estimation WindPath (flight_plan_estimates) et la mission complète prévue / réelle
-//    (flight_windpath_records), vent mesuré par le drone compris : c'est le rapport WindPath joint au CRM.
+//    (flight_windpath_records), vent mesuré par le drone compris : c'est le rapport WindPath joint au CRM ; et la santé
+//    du drone mesurée en vol (flight_health : vibrations, EKF, moteurs VTOL, constats proposant des OT).
 import { useEffect, useState } from 'react';
 import { supabase } from './supabase';
 import type { FlightSummary, Sample } from './tlog/flight';
@@ -11,6 +12,7 @@ import { mgDate, mgTime } from './tlog/flightFields';
 import { estimateRow } from './windpath';
 import type { PlanEstimate, WindpathRecord, WindpathRecordPoint } from './windpath';
 import type { WindpathEstimate } from './windpathEngine';
+import type { HealthFinding, HealthSummary } from './tlog/health';
 
 const QUEUE_KEY = 'uav.gcs.queue';
 const SAVED_KEY = 'uav.gcs.saved';
@@ -51,6 +53,8 @@ export interface SaveJob {
   pilots: string[];
   estimate: PlanEstimate | null;
   record: WindpathRecord | null;
+  /** santé du drone mesurée en vol (table flight_health) ; absent des travaux mis en attente par une ancienne version */
+  health?: { summary: HealthSummary; findings: HealthFinding[] } | null;
   queuedAt: number;
 }
 
@@ -77,6 +81,10 @@ export async function submitJob(job: SaveJob): Promise<SaveResult> {
     if (job.record) {
       const { error: e2 } = await supabase.from('flight_windpath_records').upsert({ flight_id: res.id, record: job.record });
       if (e2) console.warn('Mission WindPath non enregistrée :', e2.message);
+    }
+    if (job.health) {
+      const { error: e3 } = await supabase.from('flight_health').upsert({ flight_id: res.id, summary: job.health.summary, findings: job.health.findings });
+      if (e3) console.warn('Santé du vol non enregistrée :', e3.message);
     }
   }
   return res;

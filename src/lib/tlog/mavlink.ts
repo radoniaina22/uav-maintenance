@@ -37,6 +37,8 @@ const CRC_EXTRA: Record<number, number> = {
   74: 20, // VFR_HUD
   147: 154, // BATTERY_STATUS
   168: 1, // WIND (ardupilotmega)
+  193: 71, // EKF_STATUS_REPORT (ardupilotmega)
+  241: 90, // VIBRATION
   253: 83, // STATUSTEXT
   11030: 144, // ESC_TELEMETRY_1_TO_4
   11031: 133, // ESC_TELEMETRY_5_TO_8
@@ -64,6 +66,8 @@ export const MSG = {
   VFR_HUD: 74,
   BATTERY_STATUS: 147,
   WIND: 168,
+  EKF_STATUS_REPORT: 193,
+  VIBRATION: 241,
   STATUSTEXT: 253,
   ESC_TELEMETRY_1_TO_4: 11030,
   ESC_TELEMETRY_5_TO_8: 11031,
@@ -293,6 +297,31 @@ export const batteryStatus = (d: DataView) => {
 
 /** WIND (ArduPilot) : direction d'où vient le vent (°) et vitesse (m/s) */
 export const wind = (d: DataView) => ({ direction: d.getFloat32(0, true), speed: d.getFloat32(4, true) });
+
+/** VIBRATION : niveau de vibration (m/s², filtré par ArduPilot) par axe et compteurs de saturation des 3 accéléromètres */
+export const vibration = (d: DataView) => ({
+  x: d.getFloat32(8, true),
+  y: d.getFloat32(12, true),
+  z: d.getFloat32(16, true),
+  clipping: d.getUint32(20, true) + d.getUint32(24, true) + d.getUint32(28, true),
+});
+
+/** EKF_STATUS_REPORT : variances normalisées de l'estimateur (1 = limite d'innovation ; failsafe ArduPilot à 0,8) */
+export const ekfStatus = (d: DataView) => ({
+  velocity: d.getFloat32(0, true),
+  posHoriz: d.getFloat32(4, true),
+  posVert: d.getFloat32(8, true),
+  compass: d.getFloat32(12, true),
+  flags: d.getUint16(20, true),
+});
+
+/** ESC_TELEMETRY_x_TO_y : par ESC du message, tension (V), courant (A), régime (tr/min), température (°C, 0 = inconnue) */
+export const escTelemetry = (d: DataView) => [0, 1, 2, 3].map((k) => ({
+  voltage: d.getUint16(2 * k, true) / 100,
+  current: d.getUint16(8 + 2 * k, true) / 100,
+  rpm: d.getUint16(24 + 2 * k, true),
+  temp: d.getUint8(40 + k),
+}));
 
 /** ESC_TELEMETRY_x_TO_y : courant instantané (A) des 4 ESC du message (pas de compteur mAh sur nos ESC) */
 export const escCurrents = (d: DataView) => [0, 1, 2, 3].map((k) => d.getUint16(8 + 2 * k, true) / 100);

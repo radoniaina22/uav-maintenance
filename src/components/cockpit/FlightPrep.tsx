@@ -218,8 +218,9 @@ export { flightKey, savedFlightId } from '../../lib/gcsFlights';
 export type SaveOutcome = { id: string; manual: boolean; queued?: false } | { queued: true };
 
 /** Crée le vol avec les valeurs du tlog et de la préparation, puis l'estimation et la mission WindPath */
-export async function saveTlogFlight({ drone, f, prep, refs, est, warnings }: {
+export async function saveTlogFlight({ drone, f, prep, refs, est, warnings, health }: {
   drone: Drone; f: FlightSummary; prep: Prep; refs: PrepRefs; est: WindpathEstimate | null; warnings: string[];
+  health: SaveJob['health'];
 }): Promise<SaveOutcome> {
   const ff = toFlightFields(f);
   const missing = prepProblems(prep);
@@ -267,6 +268,7 @@ export async function saveTlogFlight({ drone, f, prep, refs, est, warnings }: {
     pilots: [prep.pilot1, prep.pilot2].filter(Boolean),
     estimate: est && f.takeoffAt !== null && est.points.length ? planEstimate(est, f.takeoffAt) : null,
     record: est ? windpathRecord(est, f) : null,
+    health,
     queuedAt: Date.now(),
   };
   try {

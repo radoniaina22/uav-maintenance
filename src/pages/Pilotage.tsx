@@ -33,6 +33,9 @@ import {
 import type { Prep, PrepRefs } from '../components/cockpit/FlightPrep';
 import { PIPER_VOICES, onSpeaking, setVoiceSettings, speak, stopSpeaking, usePiperVoices, useVoiceSettings, voiceEngine } from '../lib/voice';
 import { InstrumentFeed } from '../lib/tlog/instruments';
+import { HealthMonitor, healthFindings, motorBaseline } from '../lib/tlog/health';
+import type { HealthFinding, HealthSummary } from '../lib/tlog/health';
+import { HealthFindings, HealthPanel } from '../components/cockpit/HealthPanel';
 import { AnalogPanel } from '../components/cockpit/analog/AnalogPanel';
 import type { AnalogInfo, AnalogSource } from '../components/cockpit/analog/engine';
 import '../components/cockpit/cockpit.css';
@@ -103,6 +106,8 @@ export default function Pilotage() {
   const tracker = useRef(new FlightTracker());
   /** dernières valeurs brutes pour les instruments analogiques (onglet Instruments) */
   const feed = useRef(new InstrumentFeed());
+  /** santé du drone : vibrations, EKF, moteurs VTOL (onglet Santé) */
+  const health = useRef(new HealthMonitor());
   const events = useRef<FlightEvent[]>([]);
   const files = useRef<string[]>([]);
   const replay = useRef<ReplaySource | null>(null);
@@ -117,7 +122,7 @@ export default function Pilotage() {
   const [showTable, setShowTable] = useState(false);
   const [showPrep, setShowPrep] = useState(false);
   /** onglet affiché : vue de vol, ou trafic et météo */
-  const [tab, setTab] = useState<'vol' | 'tw' | 'inst'>('vol');
+  const [tab, setTab] = useState<'vol' | 'tw' | 'inst' | 'sante'>('vol');
   /** préparation en cours d'édition, et celle validée (utilisée pour l'estimation et l'enregistrement) */
   const [prep, setPrep] = useState<Prep | null>(null);
   const [applied, setApplied] = useState<Prep | null>(null);
@@ -146,6 +151,7 @@ export default function Pilotage() {
     setSessionChoice('');
     prepFor.current = '';
     feed.current = new InstrumentFeed();
+    health.current = new HealthMonitor();
     tracker.current = new FlightTracker({
       onEvent: (e) => {
         events.current.push(e);
@@ -157,8 +163,10 @@ export default function Pilotage() {
   const sink = useMemo<PacketSink>(() => ({
     file: (name) => { files.current.push(name); },
     packet: (p) => {
-      tracker.current.push(p);
-      feed.current.push(p, tracker.current.sysid);
+      const tr = tracker.current;
+      tr.push(p);
+      feed.current.push(p, tr.sysid);
+      health.current.push(p, tr.sysid, { armed: tr.armed, phase: tr.phase });
     },
   }), []);
 
@@ -232,6 +240,16 @@ export default function Pilotage() {
   // choix fait pendant cette session, puis la base (carte de vol), puis l'ancien choix gardé sur ce poste
   const droneId = sessionChoice || byBoard?.id || localChoice || bySysid?.id || guessed || '';
   const drone = drones.data?.find((d) => d.id === droneId) ?? null;
+  // santé : résumés des vols précédents du drone (signature habituelle des moteurs VTOL)
+  const healthHistory = useData(async () => {
+    if (!drone) return [];
+    const fl = unwrap(await supabase.from('flights').select('id, tlog_key').eq('drone_id', drone.id)
+      .order('flight_date', { ascending: false }).order('takeoff_time', { ascending: false }).limit(30)) as { id: string; tlog_key: string | null }[];
+    if (!fl.length) return [];
+    const rows = unwrap(await supabase.from('flight_health').select('flight_id, summary').in('flight_id', fl.map((x) => x.id))) as { flight_id: string; summary: HealthSummary }[];
+    return rows.map((r) => ({ key: fl.find((x) => x.id === r.flight_id)?.tlog_key ?? null, summary: r.summary }));
+  }, [drone?.id]);
+  health.current.baseline = motorBaseline((healthHistory.data ?? []).map((x) => x.summary));
   /** carte de vol reconnue (true), différente de celle enregistrée pour ce drone (false), inconnue (null) */
   const boardKnown = drone && t.boardUid ? (drone.autopilot_uid ? drone.autopilot_uid === t.boardUid : null) : null;
   const linkAutopilot = useCallback(async (id: string) => {
@@ -484,6 +502,10 @@ export default function Pilotage() {
   if (flying && (windNow.check?.level === 'warn' || windNow.check?.level === 'danger')) {
     spokenAlerts.push({ kind: 'vent', level: windNow.check.level, text: `${windNow.check.level === 'danger' ? 'Alerte' : 'Attention'} : ${windNow.check.text.replace(/m\/s/g, 'mètres par seconde')}.` });
   }
+  // santé du drone : annoncée en vol (armé), hors phase au sol
+  const healthAlerts = t.armed ? health.current.alerts : [];
+  for (const a of healthAlerts) spokenAlerts.push({ kind: `sante:${a.kind}`, level: a.level, text: a.speech });
+  const healthLevel: CkLevel | null = healthAlerts.some((a) => a.level === 'danger') ? 'danger' : healthAlerts.length ? 'warn' : null;
   const alertSig = spokenAlerts.map((a) => `${a.kind}:${a.level}`).join('|');
   useEffect(() => {
     const now = Date.now();
@@ -657,6 +679,9 @@ export default function Pilotage() {
             <button type="button" role="tab" aria-selected={tab === 'inst'} className={tab === 'inst' ? 'is-active' : ''} onClick={() => setTab('inst')}>
               Instruments
             </button>
+            <button type="button" role="tab" aria-selected={tab === 'sante'} className={tab === 'sante' ? 'is-active' : ''} onClick={() => setTab('sante')}>
+              Santé{tab !== 'sante' && healthLevel && <i className={`ck-tab-badge is-${healthLevel}`} aria-label={healthLevel === 'danger' ? 'alerte' : 'attention'} />}
+            </button>
           </div>
         </div>
         <div className="ck-annun">
@@ -700,7 +725,10 @@ export default function Pilotage() {
           timeAt={(rel) => (flight?.takeoffAt ? projAt(rel) : null)}
         />
       ) : tab === 'inst' && hasTelemetry ? (
-        <AnalogPanel src={analogSrc} linkLost={linkLost} testMode={testMode}
+        <AnalogPanel src={analogSrc} linkLost={linkLost} testMode={testMode} health={healthAlerts}
+          strip={<>{strip}<button type="button" className="ck-btn" onClick={() => setTab('vol')}>Vue de vol</button></>} />
+      ) : tab === 'sante' && hasTelemetry ? (
+        <HealthPanel hm={health.current} now={wallNow ?? Date.now()} time={hms} droneLabel={drone?.code ?? 'ce drone'}
           strip={<>{strip}<button type="button" className="ck-btn" onClick={() => setTab('vol')}>Vue de vol</button></>} />
       ) : !hasTelemetry ? (
         <div className="ck-wait">
@@ -794,6 +822,14 @@ export default function Pilotage() {
           {landed && flight ? (
             <Panel title="Bilan du vol" led={flightWarnings(flight).length ? 'warn' : 'ok'} className="ck-right ck-debrief-panel" style={{ ['--i' as string]: 6 }}>
               <Debrief f={flight} cmp={cmp} est={est} drone={drone} refs={refs.data} prep={applied} testMode={testMode}
+                health={(() => {
+                  const summary = health.current.summaryFor(flight.armedAt);
+                  if (!summary) return null;
+                  // référence sans ce vol (déjà enregistré : il est dans l'historique)
+                  const key = tlogKey(flight);
+                  const base = motorBaseline((healthHistory.data ?? []).filter((x) => x.key !== key).map((x) => x.summary));
+                  return { summary, findings: healthFindings(summary, base) };
+                })()}
                 onEdit={() => setShowPrep(true)} onQrfCause={(c) => { if (applied) { setApplied({ ...applied, qrfCause: c }); setPrep((p) => (p ? { ...p, qrfCause: c } : p)); } }}
                 onOpen={openFlight} />
               {newPlan && !lastSaved && (
@@ -1170,8 +1206,9 @@ function PrepModal({ onClose, children }: { onClose: () => void; children: React
 }
 
 /** Après l'atterrissage : estimation contre réel par tronçon, et valeurs du vol qui seront enregistrées */
-function Debrief({ f, cmp, est, drone, refs, prep, testMode, onEdit, onQrfCause, onOpen }: {
+function Debrief({ f, cmp, est, drone, refs, prep, testMode, health, onEdit, onQrfCause, onOpen }: {
   f: FlightSummary; cmp: Comparison | null; est: WindpathEstimate | null; drone: Drone | null; testMode: boolean;
+  health: { summary: HealthSummary; findings: HealthFinding[] } | null;
   refs: PrepRefs | null; prep: Prep | null; onEdit: () => void; onQrfCause: (c: QrfCause | '') => void; onOpen: (id: string, crm: boolean) => void;
 }) {
   const ff = toFlightFields(f);
@@ -1189,7 +1226,7 @@ function Debrief({ f, cmp, est, drone, refs, prep, testMode, onEdit, onQrfCause,
     setSaveError(null);
     setNote(null);
     try {
-      const res = await saveTlogFlight({ drone, f, prep, refs, est, warnings });
+      const res = await saveTlogFlight({ drone, f, prep, refs, est, warnings, health });
       if (res.queued) saved.setQueued(true);
       else {
         saved.setId(res.id);
@@ -1267,6 +1304,7 @@ function Debrief({ f, cmp, est, drone, refs, prep, testMode, onEdit, onQrfCause,
         {fields.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}
       </dl>
       {warnings.length > 0 && <ul className="ck-warnings">{warnings.map((w) => <li key={w}>▲ {w}</li>)}</ul>}
+      {health && <HealthFindings findings={health.findings} flightId={savedId} droneId={drone?.id ?? null} flightLabel={`${ff.flight_date.split('-').reverse().join('/')} ${ff.takeoff_time.slice(0, 5)}`} onOpen={(id) => window.open(`#/ordres-travail/${id}`, '_blank')} />}
       <div className="ck-save">
         <div className="ck-save-prep">
           <span>{prep && refs ? prepSummary(refs, prep) : 'préparation non chargée'}</span>

@@ -439,6 +439,31 @@ test.describe('Mission WindPath jointe au CRM', () => {
   });
 });
 
+test.describe('Santé du drone mesurée en vol', () => {
+  const summary = { version: 1, vibCruiseMax: 4, vibPeak: 40, clipFlight: 0, clipLanding: 0, landingVibPeak: 30, events: [] };
+  const findings = [{ code: 'vibrations', level: 'warn', title: 'Vibrations', detail: 'test', workOrder: null }];
+
+  test('le drone port du vol enregistre la santé ; un autre drone port ne la voit ni ne la modifie', async () => {
+    const nord = await as('nord'), nord2 = await as('nord2'), sud = await as('sud');
+    await ok(nord.from('flight_health').upsert({ flight_id: flightId, summary, findings }));
+    const got = await ok(nord2.from('flight_health').select('summary, findings').eq('flight_id', flightId).single());
+    expect((got.findings as { code: string }[])[0].code).toBe('vibrations');
+    expect(await ok(sud.from('flight_health').select('flight_id').eq('flight_id', flightId))).toHaveLength(0);
+    await expectError(sud.from('flight_health').upsert({ flight_id: flightId, summary }).select('flight_id').single());
+    await expectError(nord.from('flight_health').upsert({ flight_id: flightId, summary: [1] }));
+  });
+
+  test('un constat ne crée qu’un OT par vol, et seulement pour le drone du vol', async () => {
+    const nord = await as('nord'), admin = await as('admin');
+    const row = { drone_id: fx.drones.nord, title: 'Vibrations (test automatique)', kind: 'inspection', source_flight_id: flightId, source_code: 'vibrations' };
+    const wo = await ok(nord.from('work_orders').insert(row).select('id, number').single());
+    expect(wo.number).toMatch(/^OT-/);
+    expect(await expectError(nord.from('work_orders').insert(row))).toMatch(/duplicate|unique/i);
+    expect(await expectError(admin.from('work_orders').insert({ ...row, drone_id: fx.drones.sud, source_code: 'autre' }))).toMatch(/drone/i);
+    await ok(admin.from('work_orders').delete().eq('id', wo.id));
+  });
+});
+
 test.describe('Alertes par e-mail', () => {
   const service = () => createClient(ENV.API_URL!, ENV.SERVICE_ROLE_KEY!, { auth: { persistSession: false } });
   type Out = { event_id: string; kind: string; drone_port_id: string | null; email: string; title: string };

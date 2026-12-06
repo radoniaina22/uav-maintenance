@@ -169,6 +169,15 @@ export interface WorkOrder {
   description: string | null; work_done: string | null; due_date: string | null; hours_at_opening: number | null;
   opened_by: string | null; opened_by_name: string | null; opened_at: string;
   signed_by: string | null; signed_by_name: string | null; signed_at: string | null; updated_at: string;
+  /** OT proposé par un constat de santé d'un vol (application GCS) */
+  source_flight_id: string | null; source_code: string | null;
+}
+/** santé du drone mesurée en vol (résumé et constats : voir lib/tlog/health.ts) */
+export interface FlightHealthRow {
+  flight_id: string;
+  summary: import('./tlog/health').HealthSummary;
+  findings: import('./tlog/health').HealthFinding[];
+  created_at: string; updated_at: string;
 }
 export interface WorkOrderRow extends WorkOrder { drone_code: string; drone_port_name: string | null; link_count: number }
 export interface WorkOrderLink { id: string; work_order_id: string; kind: 'visite' | 'rapport' | 'piece'; ref_id: string; created_at: string }

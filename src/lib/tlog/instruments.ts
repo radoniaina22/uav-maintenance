@@ -60,7 +60,7 @@ export class InstrumentFeed {
     switch (p.msgId) {
       case MSG.ATTITUDE: {
         const a = attitude(d);
-        // deux radios : le même paquet arrive deux fois, parfois dans le désordre. On garde le plus récent selon
+        // deux liaisons : le même paquet arrive deux fois, parfois dans le désordre. On garde le plus récent selon
         // l'horloge du drone (un redémarrage la ramène près de zéro : accepté).
         if (a.bootMs <= this.lastBootMs && a.bootMs > this.lastBootMs - 10000) break;
         this.lastBootMs = a.bootMs;
