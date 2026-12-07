@@ -33,6 +33,8 @@ export interface AnalogInfo {
   landedAt: number | null;
   /** seuil de tension (failsafe batterie, V) */
   lowVolt: number;
+  /** home : position à l'armement, sinon point 0 de la mission (le home pour ArduPilot) */
+  home: { lat: number; lon: number } | null;
 }
 
 export interface AnalogSource {

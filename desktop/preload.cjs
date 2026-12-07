@@ -24,4 +24,13 @@ contextBridge.exposeInMainWorld('gcs', {
   updateState: () => ipcRenderer.invoke('gcs:updateState'),
   onUpdate: (cb) => on('gcs:update', cb),
   installUpdate: () => ipcRenderer.invoke('gcs:installUpdate'),
+  // pilotes mémorisés sur ce poste (jetons chiffrés par Windows, code PIN)
+  accounts: () => ipcRenderer.invoke('gcs:accounts'),
+  accountSave: (req) => ipcRenderer.invoke('gcs:accountSave', req),
+  accountTokens: (req) => ipcRenderer.invoke('gcs:accountTokens', req),
+  accountUnlock: (userId, pin) => ipcRenderer.invoke('gcs:accountUnlock', { userId, pin }),
+  accountExpire: (userId) => ipcRenderer.invoke('gcs:accountExpire', { userId }),
+  accountForget: (userId) => ipcRenderer.invoke('gcs:accountForget', { userId }),
+  closeOthers: () => ipcRenderer.invoke('gcs:closeOthers'),
+  openSite: (route) => ipcRenderer.invoke('gcs:openSite', route),
 });

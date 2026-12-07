@@ -384,6 +384,20 @@ ouvre le CRM dans une autre fenêtre. En direct, la position GPS du drone est pa
 (page *Planification*). Avec le simulateur de Mission Planner (SITL), l'application passe en **mode essai** :
 rien n'est enregistré.
 
+L'application Windows est **dédiée au GCS** (version 0.6) : elle ne contient que le cockpit, et ouvre la fiche du vol,
+le CRM à signer et les ordres de travail dans des fenêtres secondaires ; toute autre page du site s'ouvre dans
+le navigateur. Les pilotes se succèdent sur le portable **après l'atterrissage** :
+
+- à la première connexion (e-mail et mot de passe), le pilote choisit un **code PIN** de 4 à 6 chiffres
+  (« Mémoriser ce compte sur ce poste ») ;
+- ensuite, menu du compte en bas à droite du cockpit > « Changer de pilote » : on choisit son nom et on tape son code.
+  Impossible drone armé ; si le vol posé n'est pas encore enregistré, l'application le signale avant ;
+- la préparation du vol suivant propose le pilote connecté comme commandant de bord (bouton ⇄ pour échanger avec
+  le copilote). Après l'enregistrement, si le commandant n'est pas le compte connecté, le bilan propose de passer
+  sur son compte pour signer le visa pilote du CRM ;
+- les sessions sont gardées sur le portable, chiffrées par Windows ; le code n'est stocké que haché.
+  Après 5 codes faux, le mot de passe est redemandé. « Se déconnecter » retire le compte du portable.
+
 Installeur et mises à jour de l'application Windows :
 
 ```bash

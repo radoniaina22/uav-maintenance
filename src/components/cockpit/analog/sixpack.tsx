@@ -1,6 +1,6 @@
 // Les six instruments de base (« six-pack ») : anémomètre, horizon artificiel, altimètre,
 // coordinateur de virage, HSI, variomètre. Unités : m/s et m ; altitude AMSL.
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { Drum, Flag, INK, Instrument, Knob, Needle, useDrum, useFlag, useNeedle } from './parts';
 import { STALE_S, Spring, age, arcPath, clamp, deg, polar, range, tickPath, useAttr, useFrame, useText, useXf } from './engine';
 import type { Frame } from './engine';
@@ -351,9 +351,15 @@ function PlaneRear({ fill }: { fill: string }) {
 }
 
 // =====================================================================================================
-// HSI : rose des caps tournante, flèche de route sur la branche de mission en cours, barre d'écart latéral
-// (1 point = 25 m), repère de cap demandé (nav_bearing), fenêtres point visé / distance.
+// HSI : rose des caps tournante (cap vrai, comme Mission Planner), flèche de route sur la branche de mission en
+// cours, barre d'écart latéral (1 point = 25 m), repère de cap orange, fenêtres point visé / distance.
+// Repère de cap : il suit le cap demandé par le pilote automatique (nav_bearing) tant que le pilote ne l'a pas réglé ;
+// le bouton H le règle à la main (aide au pilotage manuel, rien n'est envoyé au drone).
 const DOT_M = 25;
+
+/** cap sélectionné au bouton H (°, vrai), null = suit le pilote automatique ; gardé quand on change d'onglet */
+let selectedHdg: number | null = null;
+const norm360 = (v: number) => ((v % 360) + 360) % 360;
 
 interface Leg { course: number; xt: number; dist: number; seq: number }
 
@@ -378,6 +384,75 @@ function legOf(mission: MissionItem[] | null, wp: number | null, pos: { lat: num
   return { course: (deg(Math.atan2(ux, uy)) + 360) % 360, xt, dist, seq: target.seq };
 }
 
+/**
+ * Bouton H du HSI (zone transparente posée sur le bouton dessiné) : molette ±1° (Maj ±10°), glisser pour tourner,
+ * clic = caler sur le cap actuel, double-clic ou Échap = revenir au cap du pilote automatique.
+ * Clavier : flèches ±1°, Page préc. / suiv. ±10°, Entrée = cap actuel, Échap = pilote automatique.
+ */
+function HeadingKnob({ heading, bug }: { heading: { current: number | null }; bug: { current: number | null } }) {
+  const ref = useRef<HTMLButtonElement>(null);
+  const drag = useRef<{ x: number; y: number; acc: number; moved: boolean } | null>(null);
+  const turn = (d: number) => {
+    const from = selectedHdg ?? bug.current ?? heading.current;
+    if (from == null || !Number.isFinite(from)) return;
+    selectedHdg = norm360(Math.round(from) + d);
+  };
+  const sync = () => {
+    if (heading.current != null && Number.isFinite(heading.current)) selectedHdg = norm360(Math.round(heading.current));
+  };
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    let acc = 0;
+    // écouteur non passif : la molette ne doit pas faire défiler la page
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      // souris : un cran = 1 pas ; pavé tactile : petits déplacements cumulés
+      acc += Math.abs(e.deltaY) >= 50 ? Math.sign(e.deltaY) * 25 : e.deltaY;
+      const steps = Math.trunc(acc / 25);
+      if (!steps) return;
+      acc -= steps * 25;
+      turn(-steps * (e.shiftKey ? 10 : 1));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return (
+    <button ref={ref} type="button" className="an-knob-btn"
+      aria-label="Bouton de réglage du repère de cap du HSI"
+      title={'Repère de cap (orange) : molette ±1° (Maj ±10°), glisser pour tourner, clic = cap actuel, double-clic ou Échap = cap du pilote automatique. Aide au pilotage manuel : rien n’est envoyé au drone.'}
+      onPointerDown={(e) => {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        drag.current = { x: e.clientX, y: e.clientY, acc: 0, moved: false };
+      }}
+      onPointerMove={(e) => {
+        const d = drag.current;
+        if (!d) return;
+        // vers la droite ou vers le haut = sens horaire ; 4 px par degré
+        d.acc += (e.clientX - d.x) - (e.clientY - d.y);
+        d.x = e.clientX; d.y = e.clientY;
+        const steps = Math.trunc(d.acc / 4);
+        if (steps) { d.moved = true; d.acc -= steps * 4; turn(steps); }
+      }}
+      onPointerUp={() => {
+        const d = drag.current;
+        drag.current = null;
+        if (d && !d.moved) sync();
+      }}
+      onPointerCancel={() => { drag.current = null; }}
+      onDoubleClick={() => { selectedHdg = null; }}
+      onKeyDown={(e) => {
+        const k: Record<string, number> = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 10, PageDown: -10 };
+        if (k[e.key]) turn(k[e.key]);
+        else if (e.key === 'Enter' || e.key === ' ') sync();
+        else if (e.key === 'Escape' || e.key === 'Delete' || e.key === 'Backspace') selectedHdg = null;
+        else return;
+        e.preventDefault();
+      }} />
+  );
+}
+
 export function Hsi() {
   const [cardXf, setCard] = useXf();
   const [crsXf, setCrs] = useXf();
@@ -393,6 +468,9 @@ export function Hsi() {
   const navFlag = useFlag(70, 0);
   const [wpTxt, setWp] = useText();
   const [distTxt, setDist] = useText();
+  const [hdgTxt, setHdgTxt] = useText();
+  const curHdg = useRef<number | null>(null);
+  const curBug = useRef<number | null>(null);
   useFrame((f) => {
     const a = f.feed.att;
     const stale = age(f, a) > STALE_S;
@@ -418,13 +496,17 @@ export function Hsi() {
       setDist('-- km');
     }
     setNavVis(leg ? '1' : '0.35');
+    curHdg.current = stale ? null : h;
     const nav = f.feed.nav;
-    const showBug = !!nav && navFresh(f) && Number.isFinite(h);
+    const target = selectedHdg ?? (nav && navFresh(f) ? nav.navBearing : null);
+    curBug.current = target;
+    const showBug = target !== null && Number.isFinite(h);
     if (showBug) {
-      const b = bug.step(nav!.navBearing, f);
+      const b = bug.step(target, f);
       setBug(`rotate(${(b - h).toFixed(2)} 100 100)`);
     }
     setBugVis(showBug ? '1' : '0');
+    setHdgTxt(selectedHdg !== null ? String(Math.round(selectedHdg) || 360).padStart(3, '0') : 'AUTO');
     off.update(stale, f);
     navFlag.update(!leg, f);
   });
@@ -445,6 +527,7 @@ export function Hsi() {
     );
   }, []);
   return (
+    <div className="an-cell">
     <Instrument label="Indicateur de situation horizontale (HSI)" noScrew={[2, 3]}
       over={(
         <>
@@ -458,6 +541,9 @@ export function Hsi() {
           })}
           <Knob x={16} y={184} label="H" />
           <Knob x={184} y={184} label="C" />
+          {/* cap sélectionné, sur la lunette au-dessus du bouton H */}
+          <rect x="1" y="157" width="28" height="12" rx="1.5" fill="#0d0d0e" stroke="#3a3b3e" strokeWidth="0.8" />
+          <text ref={hdgTxt} x="15" y="166" textAnchor="middle" className="an-window is-hdg">AUTO</text>
         </>
       )}
       cover={(
@@ -491,6 +577,8 @@ export function Hsi() {
         </g>
       </g>
     </Instrument>
+    <HeadingKnob heading={curHdg} bug={curBug} />
+    </div>
   );
 }
 

@@ -7,7 +7,7 @@ import { LoopContext, STALE_S, useAnimationLoop } from './engine';
 import type { AnalogSource } from './engine';
 import { AnalogDefs } from './parts';
 import { AirspeedIndicator, Altimeter, AttitudeIndicator, Hsi, TurnCoordinator, VerticalSpeed } from './sixpack';
-import { FlightClock, MainCurrentGauge, ThrottleGauge, VoltGauge, VtolCurrentGauge, WindGauge } from './gauges';
+import { FlightClock, HomeGauge, MainCurrentGauge, ThrottleGauge, VoltGauge, WindGauge } from './gauges';
 import { WEATHER_LIMITS } from '../../../lib/dashboard';
 import type { HealthAlert } from '../../../lib/tlog/health';
 import './analog.css';
@@ -29,7 +29,7 @@ const Instruments = memo(function Instruments({ min, cruise, max, lowVolt }: { m
       <div className="an-side">
         <VoltGauge lowVolt={lowVolt} />
         <MainCurrentGauge />
-        <VtolCurrentGauge />
+        <HomeGauge />
         <ThrottleGauge />
         <WindGauge />
         <FlightClock />

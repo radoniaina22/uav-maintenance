@@ -38,6 +38,9 @@ import type { HealthFinding, HealthSummary } from '../lib/tlog/health';
 import { HealthFindings, HealthPanel } from '../components/cockpit/HealthPanel';
 import { AnalogPanel } from '../components/cockpit/analog/AnalogPanel';
 import type { AnalogInfo, AnalogSource } from '../components/cockpit/analog/engine';
+import type { MissionItem } from '../lib/tlog/mavlink';
+import { useGcsUi } from '../lib/gcs';
+import { AccountMenu } from '../components/gcs/GcsAccounts';
 import '../components/cockpit/cockpit.css';
 
 /** Seuil du failsafe batterie (BATT_LOW_VOLT), identique à WindPath (LOW_BATTERY_FAILSAFE_V) */
@@ -71,6 +74,16 @@ function readDroneMap(): Record<string, string> {
 }
 
 /** une estimation calculée pour une date passée (rejeu) utilise la prévision du jour : même heure, aujourd'hui */
+/**
+ * Home du drone pour l'instrument HOME : ArduPlane le fixe à l'armement, donc la position à l'armement du vol
+ * (sauf si le suivi a commencé drone déjà armé : position prise en vol), sinon le point 0 de la mission lue.
+ */
+function homeOf(flight: FlightSummary | null, mission: MissionItem[] | null): { lat: number; lon: number } | null {
+  if (flight?.home && !flight.startedInFlight) return flight.home;
+  const h = mission?.find((m) => m.seq === 0 && (m.lat || m.lon));
+  return h ? { lat: h.lat, lon: h.lon } : null;
+}
+
 function todayAt(t: number): number {
   const d = new Date(t);
   const now = new Date();
@@ -98,7 +111,9 @@ type EstState =
 const devLevel = (d: number | null): CkLevel | null => (d == null ? null : d > DEVIATION_DANGER_PCT ? 'danger' : d > DEVIATION_WARN_PCT ? 'warn' : 'ok');
 
 export default function Pilotage() {
-  const { portFilter, pilot: myPilot, session, ports } = useApp();
+  const { portFilter, pilot: myPilot, session, ports, myPort } = useApp();
+  /** application GCS : compte du poste (changement de pilote au sol) ; null sur le site */
+  const gcsUi = useGcsUi();
   const navigate = useNavigate();
   const drones = useData(async () => unwrap(await byPort(supabase.from('drones').select('*'), portFilter).order('code')) as Drone[], [portFilter]);
   const bridge = gcsBridge();
@@ -287,7 +302,8 @@ export default function Pilotage() {
   // préparation du vol : listes du drone port et valeurs proposées (mission, dernier vol, compte connecté)
   const refs = useData<PrepRefs | null>(async () => (drone ? loadPrepRefs(drone) : null), [drone?.id]);
   const missionForPrep = live?.mission ?? flight?.mission ?? t.missionItems;
-  const prepKey = refs.data && drone ? `${drone.id}|${slot}|${missionSignature(missionForPrep)}` : '';
+  // le pilote connecté en fait partie : après un changement de pilote au sol, les propositions sont refaites pour lui
+  const prepKey = refs.data && drone ? `${drone.id}|${slot}|${missionSignature(missionForPrep)}|${myPilot?.id ?? ''}` : '';
   useEffect(() => {
     if (!prepKey || !refs.data || prepKey === prepFor.current) return;
     // nouvelle mission, autre drone ou vol suivant : nouvelles propositions, sauf si le pilote a déjà validé pour ce vol
@@ -629,6 +645,7 @@ export default function Pilotage() {
     takeoffAt: flight?.takeoffAt ?? null,
     landedAt: landed ? flight?.disarmedAt ?? null : null,
     lowVolt: FAILSAFE_V,
+    home: homeOf(flight, mission ?? null),
   };
   const analogSrc = useMemo<AnalogSource>(() => ({
     feed: () => feed.current,
@@ -649,6 +666,11 @@ export default function Pilotage() {
     </>
   );
   const openFlight = (id: string, crm: boolean) => { window.open(`#/vols/${id}${crm ? '/crm' : ''}`, '_blank'); };
+  // changement de pilote (application GCS) : jamais drone armé ; un vol posé non enregistré est signalé avant
+  const switchBlocked = t.armed || flying ? "Disponible après l'atterrissage" : null;
+  const switchWarn = !testMode && drone && lastFlight && !live && !lastSaved && skippedFlight !== lastKey
+    ? "Le vol posé n'est pas encore enregistré. Enregistrez-le d'abord avec le compte actuel : il serait sinon enregistré par le pilote suivant."
+    : null;
 
   return (
     <div className={`ck${level ? ` ck-${level}` : ''}${linkLost ? ' ck-linklost' : ''}`}>
@@ -831,7 +853,9 @@ export default function Pilotage() {
                   return { summary, findings: healthFindings(summary, base) };
                 })()}
                 onEdit={() => setShowPrep(true)} onQrfCause={(c) => { if (applied) { setApplied({ ...applied, qrfCause: c }); setPrep((p) => (p ? { ...p, qrfCause: c } : p)); } }}
-                onOpen={openFlight} />
+                onOpen={openFlight}
+                myPilotId={myPilot?.id ?? null}
+                onSwitchTo={gcsUi ? (target) => gcsUi.openSwitch({ target }) : undefined} />
               {newPlan && !lastSaved && (
                 <div className="ck-next-plan">
                   <span>Nouveau plan lu pour le vol suivant. Enregistrez ce vol, ou passez au suivant sans l'enregistrer.</span>
@@ -1006,7 +1030,14 @@ Dossier des tlogs (secours) : ${logDir}` : ''}`}>{status?.message ?? 'Démarrage
           </div>
           {bridge && <button type="button" className="ck-btn" onClick={() => { const m = mode === 'direct' ? 'rejeu' : 'direct'; setMode(m); if (m === 'rejeu') reset(); }}>{mode === 'direct' ? 'Rejeu' : 'Direct'}</button>}
           <button type="button" className="ck-btn" onClick={toggleFullscreen}>{fullscreen ? 'Quitter le plein écran' : 'Plein écran'}</button>
-          <button type="button" className="ck-btn" onClick={() => navigate('/')} title="Retour à l'application" aria-label="Retour à l'application">✕</button>
+          {gcsUi ? (
+            <AccountMenu name={myPilot?.full_name?.trim() || session.user.email || 'Pilote'} email={session.user.email ?? ''} portName={myPort?.name ?? null}
+              remembered={!!gcsUi.current} blocked={switchBlocked}
+              onSwitch={() => gcsUi.openSwitch({ warn: switchWarn })} onPin={gcsUi.openPin}
+              onSite={() => { void bridge?.openSite?.('/'); }} onLogout={gcsUi.logout} />
+          ) : (
+            <button type="button" className="ck-btn" onClick={() => navigate('/')} title="Retour à l'application" aria-label="Retour à l'application">✕</button>
+          )}
         </div>
       </footer>
     </div>
@@ -1206,10 +1237,14 @@ function PrepModal({ onClose, children }: { onClose: () => void; children: React
 }
 
 /** Après l'atterrissage : estimation contre réel par tronçon, et valeurs du vol qui seront enregistrées */
-function Debrief({ f, cmp, est, drone, refs, prep, testMode, health, onEdit, onQrfCause, onOpen }: {
+function Debrief({ f, cmp, est, drone, refs, prep, testMode, health, onEdit, onQrfCause, onOpen, myPilotId, onSwitchTo }: {
   f: FlightSummary; cmp: Comparison | null; est: WindpathEstimate | null; drone: Drone | null; testMode: boolean;
   health: { summary: HealthSummary; findings: HealthFinding[] } | null;
   refs: PrepRefs | null; prep: Prep | null; onEdit: () => void; onQrfCause: (c: QrfCause | '') => void; onOpen: (id: string, crm: boolean) => void;
+  /** fiche pilote du compte connecté : le visa « pilote » du CRM ne peut être signé que par le commandant de bord */
+  myPilotId: string | null;
+  /** application GCS : passer au compte du commandant (code PIN) */
+  onSwitchTo?: (target: { pilotId: string; name: string }) => void;
 }) {
   const ff = toFlightFields(f);
   const warnings = flightWarnings(f);
@@ -1253,6 +1288,8 @@ function Debrief({ f, cmp, est, drone, refs, prep, testMode, health, onEdit, onQ
       setClosing('idle');
     }
   };
+  const commander = prep?.pilot1 ? refs?.pilots.find((p) => p.id === prep.pilot1) ?? null : null;
+  const otherCommander = commander && commander.id !== myPilotId ? commander : null;
   const pe = est && f.takeoffAt !== null ? planEstimate(est, f.takeoffAt) : null;
   const takeoff = f.takeoffAt!;
   const dropRow = cmp?.rows.find((r) => r.drop) ?? null;
@@ -1333,6 +1370,16 @@ function Debrief({ f, cmp, est, drone, refs, prep, testMode, health, onEdit, onQ
               <button type="button" className="ck-btn is-accent" disabled={closing === 'busy'} onClick={() => setClosing('confirm')}>
                 {closing === 'busy' ? 'Clôture…' : 'Clôturer et signer le CRM'}
               </button>
+            )}
+            {otherCommander && (
+              <div className="ck-commander">
+                <span>Visa pilote du CRM : à signer par <b>{otherCommander.full_name}</b>, commandant de bord.</span>
+                {onSwitchTo && (
+                  <button type="button" className="ck-btn" onClick={() => onSwitchTo({ pilotId: otherCommander.id, name: otherCommander.full_name })}>
+                    Passer au compte de {otherCommander.full_name.split(' ')[0]}
+                  </button>
+                )}
+              </div>
             )}
           </div>
         ) : saved.queued ? (

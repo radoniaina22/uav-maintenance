@@ -1,0 +1,247 @@
+/* =====================================================================
+   Application GCS : comptes (choix du pilote, code PIN), menu du compte, fenêtres secondaires.
+   Même esprit que le cockpit : fond nuit, police condensée, couleur réservée aux états.
+   ===================================================================== */
+:root {
+  --gx-bg: #070b12;
+  --gx-panel: #0f1621;
+  --gx-panel-2: #151e2c;
+  --gx-border: rgba(255, 255, 255, 0.08);
+  --gx-border-2: rgba(255, 255, 255, 0.14);
+  --gx-text: #e6ebf3;
+  --gx-soft: #aab5c6;
+  --gx-dim: #7d8aa0;
+  --gx-accent: #14a9dd;
+  --gx-ok: #35d07f;
+  --gx-warn: #f5a623;
+  --gx-danger: #ff4d4f;
+  --gx-font: Bahnschrift, 'DIN Alternate', 'Roboto Condensed', 'Segoe UI', system-ui, sans-serif;
+}
+
+.gx-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  overflow: auto;
+  background:
+    radial-gradient(1200px 520px at 50% -10%, rgba(20, 169, 221, 0.12), transparent 70%),
+    linear-gradient(180deg, #0a101a, var(--gx-bg) 45%);
+  color: var(--gx-text);
+  font-family: var(--gx-font);
+}
+.gx-screen.is-modal { background: rgba(3, 6, 11, 0.78); backdrop-filter: blur(3px); }
+.gx-screen * { box-sizing: border-box; }
+
+.gx-card {
+  width: min(460px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 22px 24px 24px;
+  background: var(--gx-panel);
+  border: 1px solid var(--gx-border-2);
+  border-top: 2px solid var(--gx-accent);
+  border-radius: 10px;
+  box-shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.7);
+}
+.gx-head { display: flex; align-items: center; gap: 14px; }
+.gx-head img { border-radius: 10px; flex-shrink: 0; }
+.gx-title { font-size: 22px; font-weight: 600; letter-spacing: 0.01em; }
+.gx-sub { font-size: 14px; color: var(--gx-soft); margin-top: 2px; }
+.gx-sub b { color: var(--gx-text); }
+.gx-close { margin-left: auto; align-self: flex-start; }
+.gx-text { margin: 0; font-size: 14px; line-height: 1.5; color: var(--gx-soft); }
+
+/* ---- boutons ---- */
+.gx-btn {
+  font: inherit;
+  font-size: 15px;
+  padding: 9px 18px;
+  border-radius: 6px;
+  border: 1px solid var(--gx-border-2);
+  background: var(--gx-panel-2);
+  color: var(--gx-text);
+  cursor: pointer;
+}
+.gx-btn:hover:not(:disabled) { border-color: rgba(255, 255, 255, 0.28); }
+.gx-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.gx-btn:focus-visible, .gx-key:focus-visible, .gx-account:focus-visible, .gx-link:focus-visible { outline: 2px solid var(--gx-accent); outline-offset: 2px; }
+.gx-btn.is-primary { background: var(--gx-accent); border-color: var(--gx-accent); color: #041018; font-weight: 600; }
+.gx-btn.is-ghost { background: transparent; }
+.gx-btn.is-warn { background: var(--gx-warn); border-color: var(--gx-warn); color: #1d1200; font-weight: 600; }
+.gx-btn.is-danger { background: transparent; border-color: rgba(255, 77, 79, 0.6); color: #ff8587; }
+.gx-link { font: inherit; font-size: 14px; background: none; border: 0; padding: 4px 0; color: var(--gx-accent); cursor: pointer; }
+.gx-link:hover { text-decoration: underline; }
+.gx-actions { display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
+.gx-actions.is-split { justify-content: space-between; align-items: center; }
+
+/* ---- liste des pilotes ---- */
+.gx-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; max-height: 52vh; overflow: auto; }
+.gx-account {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
+  font: inherit;
+  text-align: left;
+  color: var(--gx-text);
+  background: var(--gx-panel-2);
+  border: 1px solid var(--gx-border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.gx-account:hover { border-color: rgba(20, 169, 221, 0.6); background: #18243a; }
+.gx-account.is-other { background: transparent; border-style: dashed; }
+.gx-account-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.gx-account-text b { font-size: 18px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gx-account-text small, .gx-who small { font-size: 13px; color: var(--gx-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gx-account-go { font-size: 13px; color: var(--gx-dim); white-space: nowrap; }
+.gx-account:hover .gx-account-go { color: var(--gx-accent); }
+
+.gx-avatar {
+  width: 42px;
+  height: 42px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: #dff5fd;
+  background: linear-gradient(160deg, #1b5f7c, #123247);
+  border: 1px solid rgba(20, 169, 221, 0.45);
+}
+.gx-avatar.is-lg { width: 56px; height: 56px; font-size: 21px; }
+.gx-avatar.is-sm { width: 22px; height: 22px; font-size: 10px; }
+.gx-avatar.is-plus { background: transparent; border-style: dashed; color: var(--gx-soft); font-size: 22px; }
+
+.gx-who { display: flex; align-items: center; gap: 14px; }
+.gx-who b { display: block; font-size: 20px; font-weight: 600; }
+.gx-unlock { display: flex; flex-direction: column; gap: 16px; }
+
+/* ---- clavier PIN ---- */
+.gx-pin { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.gx-pin-label { font-size: 13px; color: var(--gx-soft); text-transform: uppercase; letter-spacing: 0.12em; }
+.gx-dots { display: flex; gap: 12px; min-height: 18px; }
+.gx-dots i { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--gx-border-2); transition: background 0.12s, border-color 0.12s; }
+.gx-dots i.is-on { background: var(--gx-accent); border-color: var(--gx-accent); }
+.gx-dots.is-error i { border-color: var(--gx-danger); }
+.gx-dots.is-error { animation: gx-shake 0.32s; }
+@keyframes gx-shake { 25% { transform: translateX(-6px); } 75% { transform: translateX(6px); } }
+.gx-keys { display: grid; grid-template-columns: repeat(3, 72px); gap: 10px; }
+.gx-key {
+  height: 56px;
+  font: inherit;
+  font-size: 24px;
+  color: var(--gx-text);
+  background: var(--gx-panel-2);
+  border: 1px solid var(--gx-border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.gx-key:hover:not(:disabled) { border-color: rgba(255, 255, 255, 0.28); }
+.gx-key:active:not(:disabled) { background: #1d2b42; }
+.gx-key:disabled { opacity: 0.4; cursor: default; }
+.gx-key.is-soft { font-size: 20px; color: var(--gx-soft); }
+.gx-key.is-ok { color: var(--gx-ok); }
+.gx-msg { min-height: 20px; font-size: 14px; color: var(--gx-soft); text-align: center; }
+.gx-msg.is-error, .gx-pin .gx-msg:not(:empty) { color: #ff8587; }
+.gx-pin .gx-msg:empty { visibility: hidden; }
+
+/* ---- formulaire mot de passe ---- */
+.gx-form { display: flex; flex-direction: column; gap: 12px; }
+.gx-field { display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--gx-soft); }
+.gx-field input {
+  font: inherit;
+  font-size: 16px;
+  padding: 10px 12px;
+  color: var(--gx-text);
+  background: #0a111b;
+  border: 1px solid var(--gx-border-2);
+  border-radius: 6px;
+}
+.gx-field input:focus { outline: 2px solid var(--gx-accent); outline-offset: 0; border-color: transparent; }
+
+.gx-warn p { margin: 0 0 14px; font-size: 15px; line-height: 1.5; color: #ffd28a; }
+
+/* ---- menu du compte (pied du cockpit) ---- */
+.gx-menu-wrap { position: relative; font-family: var(--gx-font); }
+.gx-me { display: inline-flex; align-items: center; gap: 7px; max-width: 220px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gx-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 2100;
+  width: 300px;
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  background: var(--gx-panel);
+  border: 1px solid var(--gx-border-2);
+  border-radius: 8px;
+  box-shadow: 0 18px 40px -12px rgba(0, 0, 0, 0.75);
+  color: var(--gx-text);
+}
+.gx-menu-head { padding: 8px 10px 10px; border-bottom: 1px solid var(--gx-border); margin-bottom: 4px; }
+.gx-menu-head b { display: block; font-size: 16px; font-weight: 600; }
+.gx-menu-head small { font-size: 12px; color: var(--gx-dim); }
+.gx-menu > button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 9px 10px;
+  font: inherit;
+  font-size: 15px;
+  text-align: left;
+  color: var(--gx-text);
+  background: none;
+  border: 0;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.gx-menu > button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.06); }
+.gx-menu > button:disabled { color: var(--gx-dim); cursor: not-allowed; }
+.gx-menu > button small { font-size: 12px; color: var(--gx-warn); }
+.gx-menu > button.is-danger { color: #ff8587; }
+.gx-menu-confirm { display: flex; flex-direction: column; gap: 8px; padding: 9px 10px; font-size: 14px; color: #ffd28a; }
+.gx-menu-confirm div { display: flex; gap: 8px; justify-content: flex-end; }
+.gx-menu-confirm .gx-btn { font-size: 14px; padding: 6px 12px; }
+
+/* retour à la liste des pilotes depuis la page de connexion */
+.gcs-back-to-pilots { position: fixed; top: 16px; left: 16px; z-index: 10; font-family: var(--gx-font); }
+
+/* ---- fenêtres secondaires (fiche du vol, CRM, OT) ---- */
+.gx-doc { min-height: 100vh; display: flex; flex-direction: column; }
+.gx-doc-bar {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 20px;
+  background: rgba(7, 11, 18, 0.92);
+  border-bottom: 1px solid var(--gx-border);
+  backdrop-filter: blur(6px);
+  font-family: var(--gx-font);
+  color: var(--gx-text);
+}
+.gx-doc-bar img { border-radius: 7px; }
+.gx-doc-title { display: flex; flex-direction: column; line-height: 1.15; }
+.gx-doc-title small { font-size: 12px; color: var(--gx-dim); }
+.gx-doc-title b { font-size: 17px; font-weight: 600; }
+.gx-doc-user { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--gx-soft); }
+.gx-doc-bar .gx-btn { font-size: 14px; padding: 6px 14px; }
+.gx-doc-empty { max-width: 520px; margin: 12vh auto; text-align: center; display: flex; flex-direction: column; gap: 14px; align-items: center; }
+@media print { .gx-doc-bar { display: none; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .gx-dots.is-error { animation: none; }
+  .gx-dots i { transition: none; }
+}

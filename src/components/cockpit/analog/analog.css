@@ -113,6 +113,23 @@
   padding: 0;
 }
 .an-inst { position: relative; width: 100%; height: 100%; }
+/* instrument + commande (bouton H du HSI) : la commande reste hors du role="img" de l'instrument */
+.an-cell { position: relative; width: 100%; height: 100%; }
+.an-knob-btn {
+  position: absolute;
+  left: 2%;
+  top: 86%;
+  width: 12%;
+  height: 12%;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: grab;
+  touch-action: none;
+}
+.an-knob-btn:active { cursor: grabbing; }
+.an-knob-btn:focus-visible { outline: 2px solid #f08c1a; outline-offset: 1px; }
 .an-layer { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
 /* couches composées à part : bouger une aiguille ne redessine ni le cadran ni le verre */
 .an-layer.is-live, .an-layer.is-top { will-change: transform; }
@@ -140,6 +157,8 @@
 .an-window { font-size: 12px; font-weight: 600; fill: #f1efe6; letter-spacing: 0.04em; }
 .an-window.is-sm { font-size: 10px; }
 .an-window.is-gauge { font-size: 16px; }
+.an-window.is-qdm { font-size: 13px; }
+.an-window.is-hdg { font-size: 9px; fill: #f08c1a; }
 .an-drum-text { font-weight: 600; fill: #f4f2ea; }
 .an-flag-text { font-size: 10px; font-weight: 800; letter-spacing: 0.08em; }
 .an-knob-text { font-size: 7px; font-weight: 700; fill: #9da0a6 !important; }

@@ -1,9 +1,10 @@
 // Petits cadrans (colonne de droite, comme les instruments moteur d'un tableau de bord) :
-// tension, courant principal, courant VTOL, gaz, vent, montre de bord.
-import { useMemo } from 'react';
+// tension, courant principal, radial / distance du home, gaz, vent, montre de bord.
+import { useMemo, useRef } from 'react';
 import { Drum, Flag, INK, Instrument, Needle, useDrum, useFlag, useNeedle } from './parts';
-import { STALE_S, Spring, age, arcPath, polar, range, tickPath, useFrame, useText, useXf } from './engine';
+import { STALE_S, Spring, age, arcPath, deg, polar, rad, range, tickPath, useFrame, useText, useXf } from './engine';
 import type { Frame } from './engine';
+import { magneticDeclination } from '../../../lib/geomag';
 
 interface Band { from: number; to: number; color: string }
 
@@ -72,15 +73,6 @@ export function MainCurrentGauge() {
   );
 }
 
-/** courant des moteurs de sustentation ; bande verte = vol stationnaire nominal (90-110 A mesurés) */
-export function VtolCurrentGauge() {
-  return (
-    <ArcGauge label="Ampèremètre moteurs VTOL" title="VTOL AMPS" unit="A" min={0} max={160} major={40} minor={10}
-      bands={[{ from: 90, to: 110, color: GREEN }]}
-      value={(f) => (f.feed.vtol ? { v: f.feed.vtol.a, t: f.feed.vtol.t } : null)} />
-  );
-}
-
 export function ThrottleGauge() {
   return (
     <ArcGauge label="Gaz du moteur de croisière" title="THROTTLE" unit="%" min={0} max={100} major={20} minor={5}
@@ -119,6 +111,117 @@ export function WindGauge() {
       <Drum x={78} y={87} digits={2} cw={22} h={26} size={24} cols={spd.cols} />
       <g transform="translate(2 3)" opacity="0.4"><g ref={arrowXf}><path d="M100,40 L92,16 L100,22 L108,16 Z" fill="#000" /></g></g>
       <g ref={arrowXf}><path d="M100,40 L92,16 L100,22 L108,16 Z" fill="#3c8ee8" stroke="#000" strokeWidth="0.8" /></g>
+    </Instrument>
+  );
+}
+
+// =====================================================================================================
+// HOME : radial et distance depuis le home, en magnétique et en milles nautiques (ce qu'on annonce à la tour),
+// à la manière d'un RMI couplé à un DME. Rose magnétique tournante, aiguille double vers le home (lue sur la rose,
+// elle donne le QDM), fenêtres : radial (R), distance (NM), QDM. Le HSI, lui, reste en cap vrai comme Mission Planner.
+const NM = 1852;
+const POS_STALE_S = 5;
+
+/** relèvement vrai (°) de a vers b, orthodromique */
+function bearingDeg(a: { lat: number; lon: number }, b: { lat: number; lon: number }) {
+  const p1 = rad(a.lat), p2 = rad(b.lat), dl = rad(b.lon - a.lon);
+  const y = Math.sin(dl) * Math.cos(p2);
+  const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
+  return (deg(Math.atan2(y, x)) + 360) % 360;
+}
+
+function distanceM(a: { lat: number; lon: number }, b: { lat: number; lon: number }) {
+  const dp = rad(b.lat - a.lat), dl = rad(b.lon - a.lon);
+  const h = Math.sin(dp / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dl / 2) ** 2;
+  return 2 * 6371008.8 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+/** cap aéronautique sur trois chiffres, 360 pour le nord */
+const deg3 = (v: number) => String(Math.round(((v % 360) + 360) % 360) || 360).padStart(3, '0');
+
+/** radial / QDM magnétiques et distance (m) du drone par rapport au home ; déclinaison du WMM2025 au home */
+export function homeVector(home: { lat: number; lon: number }, pos: { lat: number; lon: number }, declination: number) {
+  const radialTrue = bearingDeg(home, pos);
+  const radial = (radialTrue - declination + 360) % 360;
+  return { radial, qdm: (radial + 180) % 360, dist: distanceM(home, pos) };
+}
+
+export function HomeGauge() {
+  const [cardXf, setCard] = useXf();
+  const needle = useNeedle(5, 0.9, 360);
+  const hdg = useMemo(() => new Spring(8, 0.85, 360), []);
+  const off = useFlag(0, 100);
+  const [radTxt, setRad] = useText();
+  const [distTxt, setDist] = useText();
+  const [qdmTxt, setQdm] = useText();
+  const dec = useRef<{ key: string; v: number } | null>(null);
+  useFrame((f) => {
+    const home = f.info.home;
+    const p = f.feed.pos;
+    if (home) {
+      const key = `${home.lat.toFixed(4)},${home.lon.toFixed(4)}`;
+      if (dec.current?.key !== key) dec.current = { key, v: magneticDeclination(home.lat, home.lon) };
+    }
+    const d = dec.current?.v ?? 0;
+    const a = f.feed.att;
+    // cap magnétique = cap vrai − déclinaison (déclinaison ouest négative : environ +19° à Ranomafana)
+    const hm = a && age(f, a) <= STALE_S ? hdg.step((deg(a.yaw) - d + 360) % 360, f) : hdg.x;
+    if (Number.isFinite(hm)) setCard(`rotate(${(-hm).toFixed(2)} 100 100)`);
+    const ok = !!home && !!p && age(f, p) <= POS_STALE_S;
+    if (ok) {
+      const v = homeVector(home!, p!, d);
+      if (Number.isFinite(hm)) needle.update(v.qdm - hm, f);
+      setRad(`R${deg3(v.radial)}`);
+      setQdm(`QDM ${deg3(v.qdm)}`);
+      const nm = v.dist / NM;
+      setDist(`${nm >= 100 ? Math.round(nm) : nm.toFixed(1).replace('.', ',')} NM`);
+    } else {
+      setRad('R---');
+      setQdm('QDM ---');
+      setDist('--,- NM');
+    }
+    off.update(!ok || !Number.isFinite(hm), f);
+  });
+  const card = useMemo(() => (
+    <>
+      <path d={tickPath(range(0, 350, 10).filter((v) => v % 30), 80, 86)} stroke={INK} strokeWidth="1.6" />
+      <path d={tickPath(range(0, 330, 30), 73, 86)} stroke={INK} strokeWidth="3" />
+      {[0, 90, 180, 270].map((v) => {
+        const [x, y] = polar(v, 61);
+        return (
+          <text key={v} x={x} y={y + 7} textAnchor="middle" transform={`rotate(${v} ${x} ${y})`} className="an-num is-gauge">
+            {({ 0: 'N', 90: 'E', 180: 'S', 270: 'W' } as Record<number, string>)[v]}
+          </text>
+        );
+      })}
+    </>
+  ), []);
+  const win = (y: number, w: number, h = 21) => <rect x={100 - w / 2} y={y} width={w} height={h} rx="2" fill="#0d0d0e" stroke="#3a3b3e" strokeWidth="1" />;
+  return (
+    <Instrument label="Radial et distance depuis le home (magnétique, milles nautiques)" small
+      face={<text x="100" y="80" textAnchor="middle" className="an-label is-gauge">HOME MAG</text>}
+      cover={(
+        <>
+          <path d="M100,15 L94,4 L106,4 Z" fill="#f08c1a" stroke="#000" strokeWidth="0.6" />
+          {win(38, 62)}
+          <text ref={radTxt} x="100" y="54.5" textAnchor="middle" className="an-window is-gauge">R---</text>
+          {win(126, 72)}
+          <text ref={distTxt} x="100" y="142.5" textAnchor="middle" className="an-window is-gauge">--,- NM</text>
+          {win(151, 66, 18)}
+          <text ref={qdmTxt} x="100" y="164.5" textAnchor="middle" className="an-window is-qdm">QDM ---</text>
+          <Flag xf={off.xf} x={70} y={88} w={60} h={22} text="OFF" />
+        </>
+      )}>
+      <g ref={cardXf}>{card}</g>
+      {/* aiguille double (type RMI) : la pointe donne le QDM sur la rose, la queue le radial */}
+      <g transform="translate(2 3)" opacity="0.4">
+        <g ref={needle.xf}><path d="M100,18 L92,34 L108,34 Z M95,34 h3 v130 h-3 Z M102,34 h3 v130 h-3 Z" fill="#000" /></g>
+      </g>
+      <g ref={needle.xf}>
+        <path d="M95.5,34 h3 v128 h-3 Z M101.5,34 h3 v128 h-3 Z M93,162 L100,154 L107,162 L107,172 L100,166 L93,172 Z" fill="#3c8ee8" stroke="#000" strokeWidth="0.6" />
+        <path d="M100,18 L91,35 L109,35 Z" fill="#3c8ee8" stroke="#000" strokeWidth="0.6" />
+      </g>
+      <circle cx="100" cy="100" r="8" fill="url(#an-hub)" stroke="#000" strokeWidth="0.5" />
     </Instrument>
   );
 }

@@ -58,8 +58,13 @@ function readStored() {
   try { return localStorage.getItem(PORT_KEY) ?? ''; } catch { return ''; }
 }
 
+/**
+ * Contexte de l'utilisateur connecté. Sur le site, App.tsx le recrée à chaque changement de compte (key) ;
+ * l'application GCS le garde monté : le cockpit conserve son état et l'ancien profil reste affiché
+ * jusqu'au chargement du nouveau (session et profil changent ensemble).
+ */
 export function AppProvider({ session, children }: { session: Session; children: ReactNode }) {
-  const [state, setState] = useState<{ profile: Profile | null; pilot: Pilot | null; ports: DronePort[]; geo: Geo } | null>(null);
+  const [state, setState] = useState<{ session: Session; profile: Profile | null; pilot: Pilot | null; ports: DronePort[]; geo: Geo } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [adminFilter, setAdminFilter] = useState(readStored);
 
@@ -74,11 +79,12 @@ export function AppProvider({ session, children }: { session: Session; children:
         supabase.from('mg_regions').select('*').order('name').then((r) => unwrap(r) as MgRegion[]),
         supabase.from('mg_districts').select('*').order('name').then((r) => unwrap(r) as MgDistrict[]),
       ]);
-      setState({ profile, pilot, ports, geo: makeGeo(regions, districts) });
+      setState({ session, profile, pilot, ports, geo: makeGeo(regions, districts) });
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.user.id]);
 
   useEffect(() => { load(); }, [load]);
@@ -94,18 +100,20 @@ export function AppProvider({ session, children }: { session: Session; children:
   }
   if (!state) return <div className="center-screen muted">Chargement du profil…</div>;
 
+  // compte en cours de changement : on garde l'ancien contexte complet jusqu'au chargement du nouveau profil
+  const current = state.session.user.id === session.user.id ? session : state.session;
   const isAdmin = state.profile?.role === 'admin';
   const myPort = state.ports.find((p) => p.id === state.pilot?.drone_port_id) ?? null;
 
   if (!isAdmin && !myPort) {
-    const meta = (session.user.user_metadata ?? {}) as { full_name?: string; requested_port_name?: string };
+    const meta = (current.user.user_metadata ?? {}) as { full_name?: string; requested_port_name?: string };
     const linkedNoPort = !!state.pilot && !state.pilot.drone_port_id;
     return (
       <div className="center-screen login-bg">
         <div className="card pending-card">
           <div className="pending-icon">⏳</div>
           <h1>{meta.full_name ? `Bienvenue, ${meta.full_name.split(' ')[0]} !` : 'Compte en attente'}</h1>
-          <p>Votre compte <strong>{session.user.email}</strong> a bien été créé{meta.requested_port_name ? <> pour <strong>{meta.requested_port_name}</strong></> : ''}.</p>
+          <p>Votre compte <strong>{current.user.email}</strong> a bien été créé{meta.requested_port_name ? <> pour <strong>{meta.requested_port_name}</strong></> : ''}.</p>
           <ol className="pending-steps">
             <li className="done"><span>✓</span> Compte pilote créé</li>
             <li className={linkedNoPort ? 'done' : 'current'}><span>{linkedNoPort ? '✓' : '2'}</span> Validation par un administrateur</li>
@@ -124,7 +132,7 @@ export function AppProvider({ session, children }: { session: Session; children:
   const portFilter = isAdmin ? (state.ports.some((p) => p.id === adminFilter) ? adminFilter : '') : myPort!.id;
 
   return (
-    <Ctx.Provider value={{ session, ...state, isAdmin, myPort, portFilter, setPortFilter, reloadContext: load }}>
+    <Ctx.Provider value={{ ...state, session: current, isAdmin, myPort, portFilter, setPortFilter, reloadContext: load }}>
       {children}
     </Ctx.Provider>
   );

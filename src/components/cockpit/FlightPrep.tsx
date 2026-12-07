@@ -167,7 +167,7 @@ export function PrepForm({ refs, prep, onChange, onValidate, validated, compact 
       </label>
       <div className="ck-field-row">
         <label className="ck-field">
-          <span>Pilote<b>*</b></span>
+          <span>Commandant de bord<b>*</b></span>
           <select className="ck-select" value={prep.pilot1} onChange={(e) => set('pilot1', e.target.value)}>
             <option value="">— à choisir —</option>
             {refs.pilots.map((p) => <option key={p.id} value={p.id}>{p.full_name}</option>)}
@@ -180,6 +180,8 @@ export function PrepForm({ refs, prep, onChange, onValidate, validated, compact 
             {refs.pilots.filter((p) => p.id !== prep.pilot1).map((p) => <option key={p.id} value={p.id}>{p.full_name}</option>)}
           </select>
         </label>
+        <button type="button" className="ck-btn ck-swap" disabled={!prep.pilot2} onClick={() => onChange({ ...prep, pilot1: prep.pilot2, pilot2: prep.pilot1 })}
+          title="Échanger commandant de bord et copilote" aria-label="Échanger commandant de bord et copilote">⇄</button>
       </div>
       <div className="ck-field">
         <span>Poids du colis</span>

@@ -2,7 +2,8 @@
 // Elle ouvre l'application web sur la page Pilotage et lui transmet, via le preload, les octets ajoutés
 // au tlog que Mission Planner est en train d'écrire. Lecture seule : rien n'est jamais envoyé au drone,
 // et le fichier est ouvert en lecture partagée (Mission Planner continue d'écrire normalement).
-const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, safeStorage } = require('electron');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -283,40 +284,61 @@ function appUrl() {
   return { url: `${ONLINE_URL}#/${PAGE}` };
 }
 
+/** pages de l'application ouvertes dans une fenêtre secondaire de l'appli GCS (même liste que GcsApp.tsx) */
+const DOC_ROUTES = [/^\/vols\/[^/]+$/, /^\/vols\/[^/]+\/(crm|modifier)$/, /^\/ordres-travail\/[^/]+$/];
+const sameOrigin = (a, b) => { try { const x = new URL(a), y = new URL(b); return x.protocol === y.protocol && x.host === y.host; } catch { return false; } };
+const hashRoute = (url) => { try { return new URL(url).hash.replace(/^#/, '').split('?')[0]; } catch { return ''; } };
+const appWebPreferences = () => ({ preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true });
+
+// Toutes les fenêtres : l'application GCS ne sort jamais de ses pages. Fiche du vol, CRM à signer et OT s'ouvrent
+// dans une fenêtre secondaire (le cockpit garde son état) ; tout autre lien part dans le navigateur par défaut.
+app.on('web-contents-created', (_e, wc) => {
+  wc.setWindowOpenHandler(({ url }) => {
+    if (sameOrigin(url, appUrl().url)) {
+      if (DOC_ROUTES.some((re) => re.test(hashRoute(url)))) {
+        return {
+          action: 'allow',
+          overrideBrowserWindowOptions: {
+            width: 1200, height: 900, autoHideMenuBar: true, backgroundColor: '#0b1220', title: 'UAV Maintenance GCS',
+            webPreferences: appWebPreferences(),
+          },
+        };
+      }
+      // autre page du site : version complète dans le navigateur
+      void shell.openExternal(`${ONLINE_URL}#${hashRoute(url)}`);
+      return { action: 'deny' };
+    }
+    if (/^https?:/.test(url)) void shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  // jamais de navigation hors de l'application (lien collé, glisser-déposer d'une adresse…)
+  // (comparée à l'origine de l'application : une fenêtre secondaire n'a pas encore d'adresse à son premier chargement)
+  wc.on('will-navigate', (ev, url) => {
+    if (sameOrigin(url, appUrl().url)) return;
+    ev.preventDefault();
+    if (/^https?:/.test(url)) void shell.openExternal(url);
+  });
+});
+
+const DEV_ICON = path.join(__dirname, 'build', 'icon.png');
+
 function createWindow() {
   const win = new BrowserWindow({
     width: 1500,
     height: 950,
     title: 'UAV Maintenance GCS',
-    backgroundColor: '#0b1220',
+    backgroundColor: '#070b12',
     autoHideMenuBar: true,
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.cjs'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
+    // installée : icône de l'exécutable ; en développement : celle du dossier build
+    icon: fs.existsSync(DEV_ICON) ? DEV_ICON : undefined,
+    webPreferences: appWebPreferences(),
   });
   win.loadURL(appUrl().url);
-  // pages de l'application (fiche du vol, CRM à signer) : nouvelle fenêtre, le cockpit garde son état ;
-  // liens externes (OpenStreetMap…) : navigateur par défaut
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    try {
-      const u = new URL(url), cur = new URL(win.webContents.getURL());
-      if (u.protocol === cur.protocol && u.host === cur.host) {
-        return {
-          action: 'allow',
-          overrideBrowserWindowOptions: {
-            width: 1200, height: 900, autoHideMenuBar: true, backgroundColor: '#ffffff', title: 'UAV Maintenance',
-            webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
-          },
-        };
-      }
-    } catch { /* adresse illisible : refusée */ }
-    if (/^https?:/.test(url)) void shell.openExternal(url);
-    return { action: 'deny' };
+  win.on('closed', () => {
+    stopWatch();
+    // fenêtres secondaires (fiche, CRM) : fermées avec le cockpit
+    BrowserWindow.getAllWindows().forEach((w) => { if (!w.isDestroyed()) w.close(); });
   });
-  win.on('closed', stopWatch);
   return win;
 }
 
@@ -340,6 +362,112 @@ ipcMain.handle('gcs:ttsWarm', (_e, req) => {
   return true;
 });
 ipcMain.handle('gcs:stop', () => stopWatch());
+
+// ---------------------------------------------------------------------------------------------
+// Pilotes mémorisés sur ce poste : changement de compte après l'atterrissage avec un code PIN,
+// sans retaper e-mail et mot de passe. Les jetons de session sont chiffrés par Windows (safeStorage = DPAPI,
+// lisibles seulement par cette session Windows) ; le PIN n'est gardé que haché (PBKDF2).
+// Après MAX_PIN_FAILS codes faux, le jeton est effacé : le mot de passe redevient nécessaire.
+
+const PIN_RE = /^\d{4,6}$/;
+const MAX_PIN_FAILS = 5;
+const accountsPath = () => path.join(app.getPath('userData'), 'accounts.json');
+function readAccounts() {
+  try { const a = JSON.parse(fs.readFileSync(accountsPath(), 'utf8')); return Array.isArray(a) ? a : []; } catch { return []; }
+}
+function writeAccounts(list) {
+  fs.mkdirSync(path.dirname(accountsPath()), { recursive: true });
+  fs.writeFileSync(accountsPath(), JSON.stringify(list, null, 2));
+}
+const hashPin = (pin, salt) => crypto.pbkdf2Sync(String(pin), Buffer.from(salt, 'base64'), 150000, 32, 'sha256').toString('base64');
+const seal = (tokens) => safeStorage.encryptString(JSON.stringify({ access_token: tokens.access_token, refresh_token: tokens.refresh_token })).toString('base64');
+const unseal = (s) => JSON.parse(safeStorage.decryptString(Buffer.from(s, 'base64')));
+const publicAccount = (a) => ({
+  userId: a.userId, email: a.email, name: a.name, pilotId: a.pilotId ?? null, portName: a.portName ?? null,
+  hasToken: !!a.token, lastUsed: a.lastUsed ?? 0, pinLength: a.pinLength ?? null,
+});
+const validTokens = (t) => t && typeof t.access_token === 'string' && typeof t.refresh_token === 'string';
+
+ipcMain.handle('gcs:accounts', () => readAccounts().map(publicAccount).sort((a, b) => b.lastUsed - a.lastUsed));
+// mémorise le compte connecté (ou change son PIN) ; les jetons sont ceux de la session en cours de la page
+ipcMain.handle('gcs:accountSave', (_e, req) => {
+  if (!req?.userId || !validTokens(req.tokens)) throw new Error('Session invalide');
+  if (!PIN_RE.test(String(req.pin ?? ''))) throw new Error('Le code doit avoir 4 à 6 chiffres');
+  if (!safeStorage.isEncryptionAvailable()) throw new Error('Chiffrement Windows indisponible : compte non mémorisé');
+  const list = readAccounts().filter((a) => a.userId !== req.userId);
+  const salt = crypto.randomBytes(16).toString('base64');
+  list.push({
+    userId: req.userId, email: String(req.email ?? ''), name: String(req.name ?? req.email ?? ''), pilotId: req.pilotId ?? null,
+    portName: req.portName ?? null, salt, pin: hashPin(req.pin, salt), pinLength: String(req.pin).length, fails: 0, token: seal(req.tokens), lastUsed: Date.now(),
+  });
+  writeAccounts(list);
+  return true;
+});
+// jetons renouvelés par Supabase (rotation) : gardés à jour pour le prochain changement de compte
+ipcMain.handle('gcs:accountTokens', (_e, req) => {
+  if (!req?.userId || !validTokens(req.tokens) || !safeStorage.isEncryptionAvailable()) return false;
+  const list = readAccounts();
+  const a = list.find((x) => x.userId === req.userId);
+  if (!a) return false;
+  a.token = seal(req.tokens);
+  a.lastUsed = Date.now();
+  if (req.name) a.name = String(req.name);
+  if (req.pilotId !== undefined) a.pilotId = req.pilotId;
+  if (req.portName !== undefined) a.portName = req.portName;
+  writeAccounts(list);
+  return true;
+});
+ipcMain.handle('gcs:accountUnlock', (_e, req) => {
+  const list = readAccounts();
+  const a = list.find((x) => x.userId === req?.userId);
+  if (!a) return { ok: false, needPassword: true, message: 'Compte inconnu sur ce poste' };
+  if (!a.token) return { ok: false, needPassword: true, message: 'Saisissez le mot de passe de ce compte' };
+  const given = Buffer.from(hashPin(String(req.pin ?? ''), a.salt), 'base64');
+  const stored = Buffer.from(a.pin, 'base64');
+  if (given.length !== stored.length || !crypto.timingSafeEqual(given, stored)) {
+    a.fails = (a.fails ?? 0) + 1;
+    if (a.fails >= MAX_PIN_FAILS) {
+      a.token = null;
+      a.fails = 0;
+      writeAccounts(list);
+      return { ok: false, needPassword: true, message: `${MAX_PIN_FAILS} codes faux : saisissez le mot de passe de ce compte` };
+    }
+    writeAccounts(list);
+    const left = MAX_PIN_FAILS - a.fails;
+    return { ok: false, message: `Code faux (encore ${left} essai${left > 1 ? 's' : ''})` };
+  }
+  try {
+    const tokens = unseal(a.token);
+    a.fails = 0;
+    writeAccounts(list);
+    return { ok: true, tokens };
+  } catch {
+    a.token = null;
+    writeAccounts(list);
+    return { ok: false, needPassword: true, message: 'Session illisible sur ce poste : saisissez le mot de passe' };
+  }
+});
+// session refusée par le serveur (expirée, révoquée) : le mot de passe sera demandé
+ipcMain.handle('gcs:accountExpire', (_e, req) => {
+  const list = readAccounts();
+  const a = list.find((x) => x.userId === req?.userId);
+  if (a) { a.token = null; writeAccounts(list); }
+  return true;
+});
+ipcMain.handle('gcs:accountForget', (_e, req) => {
+  writeAccounts(readAccounts().filter((x) => x.userId !== req?.userId));
+  return true;
+});
+// avant un changement de compte : les fenêtres secondaires (fiche, CRM) appartiennent à l'ancien compte
+ipcMain.handle('gcs:closeOthers', (e) => {
+  BrowserWindow.getAllWindows().forEach((w) => { if (w.webContents !== e.sender && !w.isDestroyed()) w.close(); });
+  return true;
+});
+ipcMain.handle('gcs:openSite', (_e, route) => {
+  const r = typeof route === 'string' && /^\/[\w\-/]*$/.test(route) ? route : '/';
+  void shell.openExternal(`${ONLINE_URL}#${r}`);
+  return true;
+});
 
 // ---------------------------------------------------------------------------------------------
 // Mise à jour automatique (electron-updater, releases GitHub « vX.Y.Z » : installeur + latest.yml).

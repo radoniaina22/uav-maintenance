@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Icône de l'application GCS : Tango 4 VTOL vu de dessus sur un écran radar de station sol -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.35" y2="1">
+      <stop offset="0" stop-color="#173252"/>
+      <stop offset="0.55" stop-color="#0b1626"/>
+      <stop offset="1" stop-color="#060a11"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="0.5" cy="0.46" r="0.55">
+      <stop offset="0" stop-color="#14a9dd" stop-opacity="0.30"/>
+      <stop offset="1" stop-color="#14a9dd" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sweep" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#14a9dd" stop-opacity="0"/>
+      <stop offset="1" stop-color="#14a9dd" stop-opacity="0.38"/>
+    </linearGradient>
+    <linearGradient id="hull" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#c9d4e3"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.04"/>
+    </linearGradient>
+    <clipPath id="tile"><rect x="16" y="16" width="480" height="480" rx="108"/></clipPath>
+  </defs>
+
+  <!-- fond -->
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#bg)"/>
+  <g clip-path="url(#tile)">
+    <rect x="16" y="16" width="480" height="480" fill="url(#halo)"/>
+    <!-- radar : anneaux, graduations, balayage -->
+    <g fill="none" stroke="#14a9dd">
+      <circle cx="256" cy="262" r="210" stroke-opacity="0.22" stroke-width="4"/>
+      <circle cx="256" cy="262" r="140" stroke-opacity="0.18" stroke-width="3"/>
+      <circle cx="256" cy="262" r="70" stroke-opacity="0.14" stroke-width="3"/>
+    </g>
+    <path d="M256 262 L466 262 A210 210 0 0 0 404 113 Z" fill="url(#sweep)"/>
+    <line x1="256" y1="262" x2="466" y2="262" stroke="#4fd0ff" stroke-opacity="0.7" stroke-width="4" stroke-linecap="round"/>
+    <!-- écho d'un autre vol -->
+    <circle cx="410" cy="200" r="9" fill="#35d07f"/>
+    <circle cx="410" cy="200" r="18" fill="none" stroke="#35d07f" stroke-opacity="0.45" stroke-width="3"/>
+  </g>
+  <rect x="17.5" y="17.5" width="477" height="477" rx="106.5" fill="none" stroke="url(#edge)" stroke-width="3"/>
+
+  <!-- drone : Tango 4 VTOL, nez vers le haut -->
+  <g transform="translate(250 266) rotate(-12) scale(0.86)">
+    <!-- ombre portée -->
+    <g transform="translate(10 14)" fill="#000" fill-opacity="0.35">
+      <path d="M-178 -18 L178 -18 L170 12 L-170 12 Z"/>
+      <rect x="-90" y="-118" width="18" height="236" rx="9"/>
+      <rect x="72" y="-118" width="18" height="236" rx="9"/>
+      <path d="M0 -142 C14 -142 20 -120 20 -96 L18 96 C18 112 10 124 0 124 C-10 124 -18 112 -18 96 L-20 -96 C-20 -120 -14 -142 0 -142 Z"/>
+    </g>
+    <!-- poutres des rotors VTOL -->
+    <rect x="-90" y="-118" width="18" height="236" rx="9" fill="url(#hull)"/>
+    <rect x="72" y="-118" width="18" height="236" rx="9" fill="url(#hull)"/>
+    <!-- aile -->
+    <path d="M-178 -18 L178 -18 L170 12 L-170 12 Z" fill="url(#hull)"/>
+    <path d="M-178 -18 L178 -18 L177 -13 L-177 -13 Z" fill="#14a9dd"/>
+    <!-- empennage entre les poutres -->
+    <rect x="-90" y="96" width="180" height="16" rx="8" fill="url(#hull)"/>
+    <!-- fuselage -->
+    <path d="M0 -142 C14 -142 20 -120 20 -96 L18 96 C18 112 10 124 0 124 C-10 124 -18 112 -18 96 L-20 -96 C-20 -120 -14 -142 0 -142 Z" fill="url(#hull)"/>
+    <ellipse cx="0" cy="-104" rx="9" ry="18" fill="#0b1626" fill-opacity="0.55"/>
+    <!-- hélice propulsive -->
+    <rect x="-30" y="126" width="60" height="7" rx="3.5" fill="#4fd0ff"/>
+    <!-- rotors VTOL : disques et pales -->
+    <g>
+      <g transform="translate(-81 -118)">
+        <circle r="44" fill="#14a9dd" fill-opacity="0.16" stroke="#4fd0ff" stroke-width="5"/>
+        <rect x="-38" y="-4" width="76" height="8" rx="4" fill="#e6f7ff" transform="rotate(30)"/>
+        <circle r="8" fill="#ffffff"/>
+      </g>
+      <g transform="translate(81 -118)">
+        <circle r="44" fill="#14a9dd" fill-opacity="0.16" stroke="#4fd0ff" stroke-width="5"/>
+        <rect x="-38" y="-4" width="76" height="8" rx="4" fill="#e6f7ff" transform="rotate(-30)"/>
+        <circle r="8" fill="#ffffff"/>
+      </g>
+      <g transform="translate(-81 118)">
+        <circle r="44" fill="#14a9dd" fill-opacity="0.16" stroke="#4fd0ff" stroke-width="5"/>
+        <rect x="-38" y="-4" width="76" height="8" rx="4" fill="#e6f7ff" transform="rotate(-30)"/>
+        <circle r="8" fill="#ffffff"/>
+      </g>
+      <g transform="translate(81 118)">
+        <circle r="44" fill="#14a9dd" fill-opacity="0.16" stroke="#4fd0ff" stroke-width="5"/>
+        <rect x="-38" y="-4" width="76" height="8" rx="4" fill="#e6f7ff" transform="rotate(30)"/>
+        <circle r="8" fill="#ffffff"/>
+      </g>
+    </g>
+  </g>
+</svg>

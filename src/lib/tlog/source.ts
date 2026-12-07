@@ -26,7 +26,21 @@ export interface GcsBridge {
   updateState?(): Promise<GcsUpdate>;
   onUpdate?(cb: (u: GcsUpdate) => void): () => void;
   installUpdate?(): Promise<boolean>;
+  /** pilotes mémorisés sur ce poste (versions 0.6+) : voir src/lib/gcs.ts */
+  accounts?(): Promise<GcsAccount[]>;
+  accountSave?(req: { userId: string; email: string; name: string; pilotId: string | null; portName: string | null; pin: string; tokens: GcsTokens }): Promise<boolean>;
+  accountTokens?(req: { userId: string; tokens: GcsTokens; name?: string; pilotId?: string | null; portName?: string | null }): Promise<boolean>;
+  accountUnlock?(userId: string, pin: string): Promise<{ ok: true; tokens: GcsTokens } | { ok: false; message: string; needPassword?: boolean }>;
+  accountExpire?(userId: string): Promise<boolean>;
+  accountForget?(userId: string): Promise<boolean>;
+  /** ferme les autres fenêtres de l'application (fiche, CRM) */
+  closeOthers?(): Promise<boolean>;
+  /** ouvre une page du site en ligne dans le navigateur par défaut */
+  openSite?(route: string): Promise<boolean>;
 }
+
+export interface GcsTokens { access_token: string; refresh_token: string }
+export interface GcsAccount { userId: string; email: string; name: string; pilotId: string | null; portName: string | null; hasToken: boolean; lastUsed: number; pinLength: number | null }
 
 export interface GcsUpdate { state: 'aucune' | 'telechargement' | 'prete' | 'erreur'; version: string | null; message: string | null }
 
