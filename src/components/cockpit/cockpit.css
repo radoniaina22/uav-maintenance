@@ -812,3 +812,28 @@
 .ck-endfix > b { color: var(--ck-warn); font-weight: 600; }
 .ck-endfix .ck-field.is-inline { flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .ck-endfix input.ck-select { width: 9em; }
+
+/* Perte de liaison en vol : dernière position connue, par-dessus le cockpit (réductible) */
+.ck-lastpos {
+  position: fixed; right: 16px; bottom: 56px; z-index: 60; width: min(560px, calc(100vw - 32px));
+  padding: 10px 12px 12px; border: 1px solid var(--ck-danger); border-left-width: 4px; border-radius: 8px;
+  background: #160a0c; color: var(--ck-text); font-family: var(--ck-font); box-shadow: 0 10px 32px rgba(0, 0, 0, 0.6);
+}
+.ck-lastpos header { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+.ck-lastpos header b { font-size: 16px; font-weight: 600; }
+.ck-lastpos header span { flex: 1; color: var(--ck-danger); font-size: 14px; }
+.ck-lastpos-body { display: flex; gap: 14px; align-items: flex-start; }
+.ck-lastpos-body > div { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.ck-lastpos-coord { font-size: 30px; font-weight: 600; letter-spacing: 0.01em; font-variant-numeric: tabular-nums; user-select: all; }
+.ck-lastpos-dms { color: var(--ck-soft); font-size: 15px; font-variant-numeric: tabular-nums; }
+.ck-lastpos dl { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 2px 0; font-size: 14px; }
+.ck-lastpos dl div { display: flex; gap: 6px; }
+.ck-lastpos dt { color: var(--ck-dim); }
+.ck-lastpos dd { margin: 0; font-variant-numeric: tabular-nums; }
+.ck-lastpos-est { margin: 0; font-size: 13px; color: var(--ck-soft); border-left: 2px dashed var(--ck-warn); padding-left: 8px; }
+.ck-lastpos figure { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.ck-lastpos figcaption { font-size: 11px; color: var(--ck-dim); max-width: 132px; text-align: center; }
+.ck-lastpos-chip {
+  position: fixed; right: 16px; bottom: 56px; z-index: 60; padding: 6px 12px; border: 1px solid var(--ck-danger); border-radius: 6px;
+  background: #160a0c; color: var(--ck-text); font: 600 14px var(--ck-font); cursor: pointer;
+}

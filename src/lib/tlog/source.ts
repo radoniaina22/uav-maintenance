@@ -37,6 +37,12 @@ export interface GcsBridge {
   closeOthers?(): Promise<boolean>;
   /** ouvre une page du site en ligne dans le navigateur par défaut */
   openSite?(route: string): Promise<boolean>;
+  /** journal local du poste, un fichier par jour (versions 0.6.3+) */
+  log?(level: 'info' | 'warn' | 'error', message: string): Promise<boolean>;
+  /** ouvre le dossier des journaux dans l'Explorateur */
+  openLogs?(): Promise<boolean>;
+  /** empêche la mise en veille de l'écran et du portable (télémétrie reçue ou vol en cours) */
+  keepAwake?(on: boolean): Promise<boolean>;
 }
 
 export interface GcsTokens { access_token: string; refresh_token: string }

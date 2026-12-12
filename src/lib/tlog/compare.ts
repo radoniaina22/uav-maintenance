@@ -291,6 +291,9 @@ export interface LossEstimate {
   lostS: number;
   /** position probable le long de la mission prévue (km) */
   km: number;
+  /** coordonnées de cette position probable (sur la route prévue) */
+  lat: number;
+  lon: number;
   /** prochain point probable */
   nextName: string | null;
   /** consommation probable de la batterie principale (mAh, compteur depuis l'armement) */
@@ -319,11 +322,23 @@ export function estimateDuringLoss(est: WindpathEstimate, cmp: Comparison, lostA
     break;
   }
   km = Math.max(km, cmp.progressKm);
+  // coordonnées : interpolées sur le tronçon de la route prévue qui contient ce km
+  let lat = last.lat, lon = last.lon;
+  for (let i = 1; i < pts.length; i++) {
+    if (pts[i].km < km) continue;
+    const a = pts[i - 1], b = pts[i];
+    const f = b.km > a.km ? Math.min(1, Math.max(0, (km - a.km) / (b.km - a.km))) : 1;
+    lat = a.lat + (b.lat - a.lat) * f;
+    lon = a.lon + (b.lon - a.lon) * f;
+    break;
+  }
   const add = Math.max(0, (estAt(pts, km) ?? 0) - (estAt(pts, cmp.progressKm) ?? 0)) * (cmp.ratio ?? 1);
   const next = pts.find((p) => p.km > km + 1e-6) ?? null;
   return {
     lostS: Math.max(0, (now - lostAt) / 1000),
     km,
+    lat,
+    lon,
     nextName: next ? next.name || `WP ${next.seq}` : null,
     mah: cmp.realNow + add,
     landingDue: plannedNow >= last.eta - t0,

@@ -6,6 +6,7 @@
 //    (flight_windpath_records), vent mesuré par le drone compris : c'est le rapport WindPath joint au CRM ; et la santé
 //    du drone mesurée en vol (flight_health : vibrations, EKF, moteurs VTOL, constats proposant des OT).
 import { useEffect, useState } from 'react';
+import { gcsLog } from './gcsLog';
 import { supabase } from './supabase';
 import type { FlightSummary, Sample } from './tlog/flight';
 import { mgDate, mgTime } from './tlog/flightFields';
@@ -118,9 +119,11 @@ export async function flushQueue(): Promise<{ sent: number; errors: string[] }> 
         await submitJob(job);
         writeQueue(queuedJobs().filter((j) => j.key !== job.key));
         sent++;
+        gcsLog('info', `File d'attente : vol ${job.label} envoyé`);
       } catch (e) {
         if ((e as { network?: boolean }).network) break; // toujours hors ligne : on réessaiera
         errors.push(`${job.label} : ${(e as Error).message}`);
+        gcsLog('error', `File d'attente : vol ${job.label} refusé : ${(e as Error).message}`);
       }
     }
   } finally {

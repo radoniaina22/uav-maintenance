@@ -9,6 +9,7 @@ import { AppProvider, useApp } from './lib/app';
 import { GcsUiContext, initials, isGcsChild, isLoggingOut, isSessionRejected, logoutAndForget, rememberAccount, syncTokens, useGcsAccounts } from './lib/gcs';
 import type { GcsUi } from './lib/gcs';
 import { gcsBridge } from './lib/tlog/source';
+import { gcsLog, logPageErrors } from './lib/gcsLog';
 import { pageTitle } from './lib/nav';
 import { lazyPage, PageLoading } from './lib/lazyPage';
 import ErrorBoundary from './components/ErrorBoundary';
@@ -34,19 +35,33 @@ export interface LostSession {
   rejected: boolean;
 }
 const RETRY_MS = 20_000;
+/** nom du compte pour le journal (jamais l'e-mail ni un jeton) */
+const who = (s: Session | null | undefined) =>
+  !s ? 'aucun compte' : ((s.user.user_metadata as { full_name?: string } | null)?.full_name?.trim() || `compte ${s.user.id.slice(0, 8)}`);
 
 export default function GcsApp() {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [passwordLogin, setPasswordLogin] = useState(false);
   const [lost, setLost] = useState<LostSession | null>(null);
   const lastSession = useRef<Session | null>(null);
+  const lostRef = useRef(false);
+  lostRef.current = !!lost;
   const accounts = useGcsAccounts();
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => { setSession(data.session); lastSession.current = data.session; });
+    logPageErrors();
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session);
+      lastSession.current = data.session;
+      gcsLog('info', `${isGcsChild() ? 'Fenêtre secondaire' : 'Cockpit'} chargé · ${data.session ? `session de ${who(data.session)}` : 'aucune session'}`);
+    });
     const { data: sub } = supabase.auth.onAuthStateChange((event, s) => {
       setSession(s);
+      if (event === 'SIGNED_IN' && s?.user.id !== lastSession.current?.user.id) gcsLog('info', `Connecté : ${who(s)}`);
+      else if (event === 'TOKEN_REFRESHED') gcsLog('info', `Session renouvelée (${who(s)})`);
+      else if (event === 'SIGNED_OUT') gcsLog(isLoggingOut() ? 'info' : 'warn', isLoggingOut() ? 'Déconnexion demandée par le pilote' : `Session perdue sans déconnexion demandée (${who(lastSession.current)}) : cockpit conservé, reconnexion automatique`);
       if (s) {
+        if (lostRef.current) gcsLog('info', `Session rétablie (${who(s)})`);
         lastSession.current = s;
         setLost(null);
       } else if (event === 'SIGNED_OUT' && lastSession.current && !isLoggingOut()) {
@@ -76,6 +91,7 @@ export default function GcsApp() {
       busy = true;
       try {
         const { error } = await supabase.auth.setSession({ access_token, refresh_token });
+        if (error) gcsLog(isSessionRejected(error) ? 'error' : 'warn', `Reconnexion automatique : ${error.message}${isSessionRejected(error) ? ' (refusée : code PIN ou mot de passe nécessaire)' : ''}`);
         if (error && alive && isSessionRejected(error)) setLost((l) => (l ? { ...l, rejected: true } : l));
       } catch { /* réseau : nouvel essai plus tard */ } finally {
         busy = false;

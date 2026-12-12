@@ -11,6 +11,11 @@ const REFRESH_REJECTED = new Set([
   'user_not_found', 'user_banned', 'bad_jwt', 'invalid_credentials',
 ]);
 
+/** journal local de l'application GCS (sans effet sur le site) ; appel direct pour ne pas charger le lecteur tlog ici */
+const gcsJournal = (level: 'info' | 'warn' | 'error', message: string) => {
+  try { void (window as { gcs?: { log?: (l: string, m: string) => Promise<boolean> } }).gcs?.log?.(level, message)?.catch(() => undefined); } catch { /* hors application GCS */ }
+};
+
 /**
  * Renouvellement de session sur un réseau instable (terrain, 4G) : la bibliothèque d'authentification
  * déconnecte l'utilisateur sur toute réponse d'erreur qu'elle ne classe pas « réseau » (page HTML d'un proxy,
@@ -18,17 +23,27 @@ const REFRESH_REJECTED = new Set([
  * d'authentification passent ; toute autre réponse d'erreur devient une erreur réseau, réessayée plus tard.
  */
 async function resilientFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const res = await fetch(input, init);
   const href = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-  if (!href.includes('/auth/v1/token') || !href.includes('grant_type=refresh_token')) return res;
+  const refresh = href.includes('/auth/v1/token') && href.includes('grant_type=refresh_token');
+  if (!refresh) return fetch(input, init);
+  let res: Response;
+  try { res = await fetch(input, init); } catch (e) {
+    gcsJournal('warn', `Renouvellement de session : réseau indisponible (${(e as Error).message}), réessayé plus tard`);
+    throw e;
+  }
   // portail captif / proxy : page HTML servie avec un code 200 à la place de la réponse attendue
   if (res.ok) {
     if ((res.headers.get('content-type') ?? '').includes('json')) return res;
+    gcsJournal('warn', `Renouvellement de session : réponse non JSON (HTTP ${res.status}, ${res.headers.get('content-type') ?? 'sans type'}), réessayé plus tard`);
     throw new TypeError('Renouvellement de session impossible pour l\'instant (réponse inattendue du réseau)');
   }
   let code: unknown = null;
   try { code = ((await res.clone().json()) as { error_code?: unknown } | null)?.error_code; } catch { /* pas du JSON */ }
-  if (typeof code === 'string' && REFRESH_REJECTED.has(code)) return res;
+  if (typeof code === 'string' && REFRESH_REJECTED.has(code)) {
+    gcsJournal('error', `Renouvellement de session refusé par le serveur (HTTP ${res.status}, ${code})`);
+    return res;
+  }
+  gcsJournal('warn', `Renouvellement de session : erreur HTTP ${res.status}${code ? ` (${String(code)})` : ''}, réessayé plus tard`);
   throw new TypeError(`Renouvellement de session impossible pour l'instant (HTTP ${res.status})`);
 }
 

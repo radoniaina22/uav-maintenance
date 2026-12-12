@@ -33,4 +33,8 @@ contextBridge.exposeInMainWorld('gcs', {
   accountForget: (userId) => ipcRenderer.invoke('gcs:accountForget', { userId }),
   closeOthers: () => ipcRenderer.invoke('gcs:closeOthers'),
   openSite: (route) => ipcRenderer.invoke('gcs:openSite', route),
+  // journal local (un fichier par jour) et anti-veille pendant un vol (0.6.3+)
+  log: (level, message) => ipcRenderer.invoke('gcs:log', { level, message }),
+  openLogs: () => ipcRenderer.invoke('gcs:openLogs'),
+  keepAwake: (on) => ipcRenderer.invoke('gcs:keepAwake', !!on),
 });

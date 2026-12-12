@@ -41,6 +41,8 @@ import type { AnalogInfo, AnalogSource } from '../components/cockpit/analog/engi
 import type { MissionItem } from '../lib/tlog/mavlink';
 import { useGcsUi } from '../lib/gcs';
 import { AccountMenu } from '../components/gcs/GcsAccounts';
+import { LastPosition } from '../components/cockpit/LastPosition';
+import { gcsLog } from '../lib/gcsLog';
 import '../components/cockpit/cockpit.css';
 
 /** Seuil du failsafe batterie (BATT_LOW_VOLT), identique à WindPath (LOW_BATTERY_FAILSAFE_V) */
@@ -132,6 +134,9 @@ export default function Pilotage() {
   const drones = useData(async () => unwrap(await byPort(supabase.from('drones').select('*'), portFilter).order('code')) as Drone[], [portFilter]);
   const bridge = gcsBridge();
   const [mode, setMode] = useState<'direct' | 'rejeu'>(bridge ? 'direct' : 'rejeu');
+  /** journal local : seulement le suivi en direct (pas les rejeux) */
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
   const tracker = useRef(new FlightTracker());
   /** dernières valeurs brutes pour les instruments analogiques (onglet Instruments) */
   const feed = useRef(new InstrumentFeed());
@@ -183,6 +188,7 @@ export default function Pilotage() {
     health.current = new HealthMonitor();
     tracker.current = new FlightTracker({
       onEvent: (e) => {
+        if (modeRef.current === 'direct') gcsLog('info', `Vol : ${e.text}`);
         events.current.push(e);
         if (events.current.length > 300) events.current.splice(0, events.current.length - 300);
       },
@@ -567,6 +573,7 @@ export default function Pilotage() {
       const remind = prev && prev.clearedAt == null && a.level === 'danger' && now - prev.at > 180000;
       if (fresh || worse || remind) {
         speak(a.text, a.level === 'danger');
+        if (mode === 'direct') gcsLog(a.level === 'danger' ? 'error' : 'warn', `Alerte annoncée : ${a.text}`);
         m.set(a.kind, { level: a.level, at: now, clearedAt: null, dangerAt: a.level === 'danger' ? now : prev?.dangerAt ?? null });
         if (a.kind !== 'liaison') allClear.current = { pending: true, since: null };
       } else if (prev) {
@@ -671,6 +678,44 @@ export default function Pilotage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasTelemetry, mission, est, landed, flight?.takeoffAt, t.pos?.lat, t.pos?.lon, t.relAlt, phase, next?.seq, cmp?.delayS, cmp?.projectedLandingAt]);
   const gps = useGpsShare({ enabled: mode === 'direct' && !testMode, userId: session.user.id, droneId, dronePortId: drone?.drone_port_id ?? null, live: gpsLive, stale: linkLost });
+
+  // ---- anti-veille : écran et portable restent allumés tant que la télémétrie arrive ou qu'un vol est en cours ----
+  const telemetryRecent = t.lastPacketAt != null && Date.now() - t.lastPacketAt < 120_000;
+  const keepAwake = mode === 'direct' && (!!live || telemetryRecent);
+  useEffect(() => {
+    if (!bridge?.keepAwake) return;
+    void bridge.keepAwake(keepAwake).catch(() => undefined);
+  }, [bridge, keepAwake]);
+  useEffect(() => () => { void bridge?.keepAwake?.(false).catch(() => undefined); }, [bridge]);
+
+  // ---- journal local : liaison, drone, estimation, partage, mode essai (suivi en direct seulement) ----
+  const lossStart = useRef<number | null>(null);
+  useEffect(() => {
+    if (mode !== 'direct') return;
+    if (linkLost && live) {
+      lossStart.current = t.lastPacketAt ?? Date.now();
+      const p = t.pos;
+      gcsLog('error', `Liaison télémétrie perdue en ${flying ? 'vol' : 'phase ' + PHASE_LABELS[phase]} (${drone?.code ?? 'drone ?'}) · dernière position ${p ? `${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}` : 'inconnue'}`
+        + ` à ${hms(t.lastPacketAt)}, alt ${t.relAlt != null ? Math.round(t.relAlt) : '?'} m, cap ${t.heading != null ? Math.round(t.heading) : '?'}°, ${t.groundspeed != null ? num(t.groundspeed, 0) : '?'} m/s, conso ${flight?.mah ?? '?'} mAh`);
+    } else if (!linkLost && lossStart.current !== null) {
+      gcsLog('info', `Liaison télémétrie rétablie après ${Math.round((Date.now() - lossStart.current) / 1000)} s`);
+      lossStart.current = null;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linkLost]);
+  useEffect(() => { if (mode === 'direct' && drone) gcsLog('info', `Drone associé : ${drone.code} (sysid ${t.sysid ?? '?'}, carte ${t.boardUid ?? 'non lue'})`); },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [drone?.id]);
+  useEffect(() => { if (mode === 'direct' && hasTelemetry) gcsLog(testMode ? 'warn' : 'info', testMode ? 'Mode essai : rien ne sera enregistré ni partagé' : 'Mode réel'); },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [testMode]);
+  useEffect(() => { if (mode === 'direct' && gps.error) gcsLog('warn', gps.error); }, [gps.error, mode]);
+  useEffect(() => {
+    if (mode !== 'direct') return;
+    if (estimate.status === 'ok') gcsLog('info', `Estimation WindPath ${estimate.atTakeoff ? 'recalculée au décollage' : 'calculée au sol'} : ${num(estimate.est.totalMah)} mAh, ${num(estimate.est.totalKm, 1)} km`);
+    else if (estimate.status === 'erreur') gcsLog('warn', `Estimation WindPath impossible : ${estimate.message}${fallbackEst ? ' (estimation précédente conservée)' : ''}`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [estimate.status]);
   // ---- onglet Instruments : état lu à chaque image par les instruments analogiques ----
   const analogInfo = useRef<AnalogInfo | null>(null);
   analogInfo.current = {
@@ -990,6 +1035,13 @@ export default function Pilotage() {
         </main>
       )}
 
+      {/* perte de liaison en vol : dernière position connue (tous les onglets), pour l'équipe de récupération */}
+      {frozenNow && t.pos && (
+        <LastPosition drone={drone?.code ?? 'drone'} lostS={(Date.now() - t.lastPacketAt!) / 1000}
+          last={{ lat: t.pos.lat, lon: t.pos.lon, relAlt: t.relAlt, heading: t.heading, speed: t.groundspeed, phase: PHASE_LABELS[phase], at: t.lastPacketAt! }}
+          estimated={lossEst ? { lat: lossEst.lat, lon: lossEst.lon, nextName: lossEst.nextName } : null} />
+      )}
+
       {showPrep && refs.data && prep && (
         <PrepModal onClose={() => { setShowPrep(false); if (applied) setPrep(applied); }}>
           <PrepForm refs={refs.data} prep={prep} onChange={setPrep} onValidate={validatePrep} validated={validated} />
@@ -1087,7 +1139,8 @@ Dossier des tlogs (secours) : ${logDir}` : ''}`}>{status?.message ?? 'Démarrage
             <AccountMenu name={myPilot?.full_name?.trim() || session.user.email || 'Pilote'} email={session.user.email ?? ''} portName={myPort?.name ?? null}
               remembered={!!gcsUi.current} blocked={switchBlocked}
               onSwitch={() => gcsUi.openSwitch({ warn: switchWarn })} onPin={gcsUi.openPin}
-              onSite={() => { void bridge?.openSite?.('/'); }} onLogout={gcsUi.logout} />
+              onSite={() => { void bridge?.openSite?.('/'); }} onLogout={gcsUi.logout}
+              onLogs={bridge?.openLogs ? () => { void bridge.openLogs!(); } : undefined} />
           ) : (
             <button type="button" className="ck-btn" onClick={() => navigate('/')} title="Retour à l'application" aria-label="Retour à l'application">✕</button>
           )}
@@ -1328,12 +1381,15 @@ function Debrief({ f, cmp, est, drone, refs, prep, testMode, health, onEdit, onQ
     try {
       const res = await saveTlogFlight({ drone, f, prep, refs, est, warnings, health,
         endFix: endUnknown && endMahN != null ? { landingTime: endLanding, mah: endMahN, voltage: endVN } : null });
-      if (res.queued) saved.setQueued(true);
+      const label = `${drone.code} ${ff.flight_date} ${ff.takeoff_time.slice(0, 5)}`;
+      if (res.queued) { saved.setQueued(true); gcsLog('warn', `Vol ${label} mis en file d'attente (hors ligne)`); }
       else {
         saved.setId(res.id);
+        gcsLog('info', `Vol ${label} enregistré${res.manual ? ' (déjà saisi à la main, non recréé)' : ''} : ${res.id}`);
         if (res.manual) setNote("Ce vol avait déjà été saisi à la main : il n'a pas été recréé.");
       }
     } catch (e) {
+      gcsLog('error', `Enregistrement du vol refusé : ${(e as Error).message}`);
       setSaveError((e as Error).message);
     } finally {
       setSaving(false);

@@ -260,11 +260,13 @@ export function PinSetup({ name, change, onSave, onSkip }: {
 }
 
 /** Bouton du compte dans le pied du cockpit, avec son menu */
-export function AccountMenu({ name, email, portName, remembered, blocked, onSwitch, onPin, onSite, onLogout }: {
+export function AccountMenu({ name, email, portName, remembered, blocked, onSwitch, onPin, onSite, onLogout, onLogs }: {
   name: string; email: string; portName: string | null; remembered: boolean;
   /** raison pour laquelle on ne peut pas changer de pilote maintenant (drone armé) */
   blocked: string | null;
   onSwitch: () => void; onPin: () => void; onSite: () => void; onLogout: () => void;
+  /** ouvre le dossier des journaux du poste (application 0.6.3+) */
+  onLogs?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [confirm, setConfirm] = useState(false);
@@ -294,6 +296,7 @@ export function AccountMenu({ name, email, portName, remembered, blocked, onSwit
           </button>
           <button type="button" role="menuitem" onClick={run(onPin)}>{remembered ? 'Changer mon code PIN' : 'Mémoriser ce compte (code PIN)'}</button>
           <button type="button" role="menuitem" onClick={run(onSite)}>Ouvrir UAV Maintenance dans le navigateur</button>
+          {onLogs && <button type="button" role="menuitem" onClick={run(onLogs)}>Ouvrir les journaux de ce poste</button>}
           {confirm ? (
             <div className="gx-menu-confirm">
               <span>Se déconnecter et retirer ce compte du poste ?</span>

@@ -2,9 +2,10 @@
 // Elle ouvre l'application web sur la page Pilotage et lui transmet, via le preload, les octets ajoutés
 // au tlog que Mission Planner est en train d'écrire. Lecture seule : rien n'est jamais envoyé au drone,
 // et le fichier est ouvert en lecture partagée (Mission Planner continue d'écrire normalement).
-const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, safeStorage, powerSaveBlocker } = require('electron');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { spawn } = require('node:child_process');
@@ -42,6 +43,62 @@ function serveBundledSite() {
     return net.fetch(pathToFileURL(file).toString());
   });
 }
+
+// ---------------------------------------------------------------------------------------------
+// Journal local (un fichier par jour, gardé 30 jours) : session, liaison, vol, enregistrements, erreurs.
+// Sert à comprendre après coup un incident de terrain. Jamais de jeton ni de code PIN dedans.
+const LOG_KEEP_DAYS = 30;
+const LOG_LEVELS = new Set(['info', 'warn', 'error']);
+const logsDir = () => path.join(app.getPath('userData'), 'journaux');
+/** horodatage en heure de Madagascar (UTC+3) */
+const mgStamp = () => new Date(Date.now() + 3 * 3600e3).toISOString().replace('T', ' ').slice(0, 19);
+function writeLog(level, source, message) {
+  try {
+    const text = String(message ?? '')
+      .replace(/eyJ[\w-]{10,}\.[\w-]+\.[\w-]+/g, '[jeton]') // jamais un jeton de session en clair
+      .replace(/\s+/g, ' ').slice(0, 2000);
+    const stamp = mgStamp();
+    fs.mkdirSync(logsDir(), { recursive: true });
+    fs.appendFileSync(path.join(logsDir(), `gcs-${stamp.slice(0, 10)}.log`), `${stamp} ${level.toUpperCase().padEnd(5)} [${source}] ${text}\n`);
+  } catch { /* disque plein ou dossier inaccessible : le journal ne doit jamais gêner le vol */ }
+}
+const log = (level, message) => writeLog(level, 'appli', message);
+function pruneLogs() {
+  try {
+    const limit = Date.now() - LOG_KEEP_DAYS * 86400e3;
+    for (const f of fs.readdirSync(logsDir())) {
+      const p = path.join(logsDir(), f);
+      if (/^gcs-.*\.log$/.test(f) && fs.statSync(p).mtimeMs < limit) fs.unlinkSync(p);
+    }
+  } catch { /* pas encore de journal */ }
+}
+process.on('uncaughtException', (e) => log('error', `Exception non gérée : ${e?.stack ?? e}`));
+process.on('unhandledRejection', (e) => log('error', `Promesse rejetée non gérée : ${e?.stack ?? e}`));
+// messages de la page (lib/gcsLog.ts)
+ipcMain.handle('gcs:log', (_e, req) => {
+  if (req && LOG_LEVELS.has(req.level)) writeLog(req.level, 'page', req.message);
+  return true;
+});
+ipcMain.handle('gcs:openLogs', async () => {
+  fs.mkdirSync(logsDir(), { recursive: true });
+  return (await shell.openPath(logsDir())) === '';
+});
+
+// Anti-veille : tant qu'un drone envoie sa télémétrie ou qu'un vol est en cours, Windows ne doit pas
+// éteindre l'écran ni mettre le portable en veille (le suivi s'arrêterait sans alerte).
+// La fermeture du capot et la batterie critique restent gérées par les réglages d'alimentation de Windows.
+let awakeId = null;
+ipcMain.handle('gcs:keepAwake', (_e, on) => {
+  if (on && awakeId === null) {
+    awakeId = powerSaveBlocker.start('prevent-display-sleep');
+    log('info', 'Anti-veille activé (télémétrie ou vol en cours)');
+  } else if (!on && awakeId !== null) {
+    powerSaveBlocker.stop(awakeId);
+    awakeId = null;
+    log('info', 'Anti-veille désactivé');
+  }
+  return awakeId !== null;
+});
 
 const configPath = () => path.join(app.getPath('userData'), 'config.json');
 function readConfig() {
@@ -130,6 +187,9 @@ function startWatch(wc) {
   const status = (s, message) => {
     if (state.lastStatus === s + message) return;
     state.lastStatus = s + message;
+    // la progression de lecture change à chaque seconde : seulement les changements d'état au journal
+    if (!/^Lecture du tlog .* Ko lus\)$/.test(message) || !state.lastLogged?.startsWith('lecture')) log(s === 'erreur' ? 'warn' : 'info', `Source télémétrie : ${message}`);
+    state.lastLogged = s;
     send('gcs:status', { state: s, message });
   };
   const udpActive = () => Date.now() - state.udpLast < UDP_IDLE_MS;
@@ -142,6 +202,7 @@ function startWatch(wc) {
     const now = Date.now();
     if (!state.udpSession || now - state.udpLast > UDP_IDLE_MS) {
       // nouvelle session (première trame, ou reprise après une coupure) : la page repart d'un lecteur neuf
+      log('info', state.udpSession ? `Flux UDP ${port} repris après ${Math.round((now - state.udpLast) / 1000)} s sans paquet` : `Flux UDP ${port} : premières trames reçues`);
       state.udpSession = { name: `MAVLink UDP ${port} · ${new Date(now).toLocaleTimeString('fr-FR')}` };
       send('gcs:file', { name: state.udpSession.name, path: `udp://127.0.0.1:${port}`, size: 0 });
     }
@@ -334,7 +395,11 @@ function createWindow() {
     webPreferences: appWebPreferences(),
   });
   win.loadURL(appUrl().url);
+  log('info', `Fenêtre cockpit ouverte (${appUrl().url.split('#')[0]})`);
+  win.on('unresponsive', () => log('warn', 'Fenêtre cockpit ne répond plus'));
+  win.on('responsive', () => log('info', 'Fenêtre cockpit répond de nouveau'));
   win.on('closed', () => {
+    log('info', 'Fenêtre cockpit fermée');
     stopWatch();
     // fenêtres secondaires (fiche, CRM) : fermées avec le cockpit
     BrowserWindow.getAllWindows().forEach((w) => { if (!w.isDestroyed()) w.close(); });
@@ -485,6 +550,7 @@ function setupUpdates(win) {
   };
   autoUpdater.on('update-available', (i) => send({ state: 'telechargement', version: i.version, message: null }));
   autoUpdater.on('update-downloaded', (i) => send({ state: 'prete', version: i.version, message: null }));
+  autoUpdater.on('error', (e) => log('warn', `Mise à jour : ${String(e?.message ?? e).slice(0, 200)}`));
   autoUpdater.on('error', (e) => send({ state: update.state === 'prete' ? 'prete' : 'erreur', message: String(e?.message ?? e).slice(0, 200) }));
   const check = () => { autoUpdater.checkForUpdates().catch(() => undefined); };
   check();
@@ -502,6 +568,15 @@ else {
     const w = BrowserWindow.getAllWindows()[0];
     if (w) { if (w.isMinimized()) w.restore(); w.focus(); }
   });
-  app.whenReady().then(() => { serveBundledSite(); setupUpdates(createWindow()); });
+  app.whenReady().then(() => {
+    pruneLogs();
+    log('info', `Démarrage UAV Maintenance GCS ${APP_VERSION}${app.isPackaged ? '' : ' (développement)'} · Windows ${os.release()} · ${os.hostname()}`);
+    serveBundledSite();
+    setupUpdates(createWindow());
+  });
   app.on('window-all-closed', () => app.quit());
+  app.on('before-quit', () => log('info', 'Fermeture de l\'application'));
+  // page plantée ou tuée (mémoire, pilote graphique) : à savoir après un incident
+  app.on('render-process-gone', (_e, wc, d) => log('error', `Page arrêtée (${d.reason}, code ${d.exitCode}) : ${wc.getURL().split('#')[1] ?? ''}`));
+  app.on('child-process-gone', (_e, d) => log('warn', `Processus ${d.type} arrêté (${d.reason})`));
 }
