@@ -219,15 +219,37 @@ export { flightKey, savedFlightId } from '../../lib/gcsFlights';
 
 export type SaveOutcome = { id: string; manual: boolean; queued?: false } | { queued: true };
 
+/** Fin d'un vol non observée (télémétrie perdue) : valeurs relevées par le pilote */
+export interface EndFix {
+  /** heure d'atterrissage, HH:MM (heure de Madagascar) */
+  landingTime: string;
+  /** compteur mAh de la batterie principale relevé après l'atterrissage */
+  mah: number;
+  /** tension de fin (V), facultative */
+  voltage: number | null;
+}
+
 /** Crée le vol avec les valeurs du tlog et de la préparation, puis l'estimation et la mission WindPath */
-export async function saveTlogFlight({ drone, f, prep, refs, est, warnings, health }: {
+export async function saveTlogFlight({ drone, f, prep, refs, est, warnings, health, endFix }: {
   drone: Drone; f: FlightSummary; prep: Prep; refs: PrepRefs; est: WindpathEstimate | null; warnings: string[];
-  health: SaveJob['health'];
+  health: SaveJob['health']; endFix?: EndFix | null;
 }): Promise<SaveOutcome> {
   const ff = toFlightFields(f);
   const missing = prepProblems(prep);
   if (missing.length) throw new Error(`À compléter avant l'enregistrement : ${missing.join(', ')}.`);
-  if (!ff.landing_time) throw new Error("Heure d'atterrissage inconnue (fin du vol non observée) : complétez ce vol dans le formulaire.");
+  const notes: string[] = [];
+  if (!ff.landing_time && endFix) {
+    // la tension et le compteur relevés à la coupure ne sont pas ceux de la fin du vol : remplacés par la saisie
+    if (!/^\d{2}:\d{2}$/.test(endFix.landingTime)) throw new Error("Heure d'atterrissage invalide (HH:MM).");
+    if (`${endFix.landingTime}:00` <= ff.takeoff_time) throw new Error("L'heure d'atterrissage doit suivre le décollage.");
+    if (!Number.isFinite(endFix.mah) || endFix.mah <= 0 || endFix.mah > 200000) throw new Error('Consommation (mAh) invalide.');
+    if (endFix.voltage != null && (!Number.isFinite(endFix.voltage) || endFix.voltage < 30 || endFix.voltage > 60)) throw new Error('Tension de fin invalide.');
+    ff.landing_time = `${endFix.landingTime}:00`;
+    ff.consumption_mah = Math.round(endFix.mah);
+    ff.voltage_end_v = endFix.voltage;
+    notes.push(`Fin du vol saisie par le pilote (heure d'atterrissage, compteur mAh${endFix.voltage != null ? ', tension' : ''}).`);
+  }
+  if (!ff.landing_time) throw new Error("Heure d'atterrissage inconnue (fin du vol non observée) : saisissez-la ci-dessus.");
   if (ff.qrf && !prep.qrfCause) throw new Error('QRF détecté : indiquez sa cause (météo, technique ou autre).');
   const kg = prep.payloadKg === '' ? null : Number(prep.payloadKg.replace(',', '.'));
   if (kg != null && (!Number.isFinite(kg) || kg < 0 || kg > 10)) throw new Error('Poids du colis invalide.');
@@ -260,7 +282,7 @@ export async function saveTlogFlight({ drone, f, prep, refs, est, warnings, heal
     battery_pack_id: prep.packId || null,
     battery_1_id: a?.id ?? null,
     battery_2_id: b?.id ?? null,
-    observation: ['Créé depuis le tlog (application GCS).', ...warnings].join(' '),
+    observation: ['Créé depuis le tlog (application GCS).', ...warnings, ...notes].join(' '),
   };
   const job: SaveJob = {
     key: tlogKey(f),

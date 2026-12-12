@@ -70,6 +70,9 @@ export interface Comparison {
   level: Level;
   reasons: { level: Level; text: string }[];
   landed: boolean;
+  /** vol clos sans atterrissage observé (télémétrie perdue, drone retrouvé désarmé ou redémarré) :
+   *  écart et consommation arrêtés à la coupure, arrivée projetée seulement */
+  endUnknown: boolean;
 }
 
 const rad = Math.PI / 180;
@@ -134,6 +137,7 @@ export function compareFlight(est: WindpathEstimate, f: FlightSummary | null, li
   const totalKm = est.totalKm;
   const t0 = pts[0]?.eta ?? est.takeoffAt;
   const landed = !!f?.disarmedAt;
+  const endUnknown = !!f && !landed && f.lostAt != null;
   const takeoffAt = f?.takeoffAt ?? null;
   const series = f?.series ?? [];
 
@@ -152,8 +156,9 @@ export function compareFlight(est: WindpathEstimate, f: FlightSummary | null, li
   if (landed && f) {
     realMah.push({ x: totalKm, y: f.mah });
   }
-  const inAir = !!f && takeoffAt !== null && !landed;
-  const progressKm = landed ? totalKm : inAir
+  const inAir = !!f && takeoffAt !== null && !landed && !endUnknown;
+  // fin non observée : position et consommation de la dernière donnée (la position actuelle est celle du drone posé)
+  const progressKm = landed ? totalKm : endUnknown ? maxX : inAir
     ? Math.max(maxX, missionProgress(pts, live.wp, live.pos, series[series.length - 1]?.phase ?? 'croisiere'))
     : 0;
 
@@ -234,7 +239,7 @@ export function compareFlight(est: WindpathEstimate, f: FlightSummary | null, li
   let projectedLandingAt: number | null = null;
   if (f && takeoffAt !== null && pts.length) {
     const lastPass = [...rows].reverse().find((r) => r.pass && r !== rows[0]);
-    if (landed) {
+    if (landed || endUnknown) {
       delayS = lastPass?.pass?.delayS ?? null;
       projectedLandingAt = f.disarmedAt;
     } else {
@@ -253,6 +258,8 @@ export function compareFlight(est: WindpathEstimate, f: FlightSummary | null, li
 
   // ---- alertes ----
   const reasons: Comparison['reasons'] = [];
+  // vol terminé sans atterrissage observé : plus d'alerte (rien à corriger en vol)
+  if (!endUnknown) {
   // pas d'alarme sur les premiers km : quelques centaines de mAh d'écart y font vite +20 %
   if (deviationPct !== null && f?.transitionAt != null && (estNow ?? 0) >= MIN_ALERT_MAH) {
     if (deviationPct > DEVIATION_DANGER_PCT) reasons.push({ level: 'danger', text: `consommation +${Math.round(deviationPct)} % (+${Math.round(realNow! - estNow!).toLocaleString('fr-FR')} mAh) au-dessus de l'estimation` });
@@ -266,6 +273,7 @@ export function compareFlight(est: WindpathEstimate, f: FlightSummary | null, li
     if (projectedLandingMinV < est.failsafeV) reasons.push({ level: 'danger', text: `tension mini d'atterrissage projetée ${n1(projectedLandingMinV)} V, sous le failsafe ${n1(est.failsafeV)} V : remise des gaz (RTL) probable` });
     else if (projectedLandingMinV < est.failsafeV + LANDING_V_WARN_MARGIN) reasons.push({ level: 'warn', text: `tension mini d'atterrissage projetée ${n1(projectedLandingMinV)} V, proche du failsafe ${n1(est.failsafeV)} V` });
   }
+  }
   const level: Level = reasons.some((r) => r.level === 'danger') ? 'danger' : reasons.length ? 'warn' : 'ok';
 
   return {
@@ -273,6 +281,51 @@ export function compareFlight(est: WindpathEstimate, f: FlightSummary | null, li
     projectedMah, projectedTotalMah, remainingPct, marginPct, projectedLandingMinV, voltageBiasV,
     delayS, projectedLandingAt, reserveLimitMah,
     curves: { estMah: estMahCurve, realMah, projMah, estV: estVCurve, realV },
-    level, reasons, landed,
+    level, reasons, landed, endUnknown,
+  };
+}
+
+/** Estimation pendant une perte de liaison télémétrie (rien n'est mesuré) */
+export interface LossEstimate {
+  /** durée de la coupure (s) */
+  lostS: number;
+  /** position probable le long de la mission prévue (km) */
+  km: number;
+  /** prochain point probable */
+  nextName: string | null;
+  /** consommation probable de la batterie principale (mAh, compteur depuis l'armement) */
+  mah: number;
+  /** l'heure d'atterrissage prévue (avec le retard d'avant la coupure) est dépassée */
+  landingDue: boolean;
+}
+
+/**
+ * Pendant une perte de liaison, la comparaison reste figée à la dernière donnée. On estime où le drone en est
+ * en supposant qu'il continue le plan WindPath au même rythme (retard d'avant la coupure inchangé), et ce
+ * qu'il a consommé de plus (estimation du plan × rapport réel / estimé de la croisière). Indicatif seulement.
+ */
+export function estimateDuringLoss(est: WindpathEstimate, cmp: Comparison, lostAt: number, takeoffAt: number, now: number): LossEstimate | null {
+  const pts = est.points;
+  if (pts.length < 2 || cmp.realNow === null || cmp.landed) return null;
+  const t0 = pts[0].eta;
+  const plannedNow = lostAt - takeoffAt - (cmp.delayS ?? 0) * 1000 + (now - lostAt);
+  const last = pts[pts.length - 1];
+  let km = last.km;
+  for (let i = 1; i < pts.length; i++) {
+    if (pts[i].eta - t0 < plannedNow) continue;
+    const a = pts[i - 1], b = pts[i];
+    const f = Math.min(1, Math.max(0, (plannedNow - (a.eta - t0)) / Math.max(1, b.eta - a.eta)));
+    km = a.km + (b.km - a.km) * f;
+    break;
+  }
+  km = Math.max(km, cmp.progressKm);
+  const add = Math.max(0, (estAt(pts, km) ?? 0) - (estAt(pts, cmp.progressKm) ?? 0)) * (cmp.ratio ?? 1);
+  const next = pts.find((p) => p.km > km + 1e-6) ?? null;
+  return {
+    lostS: Math.max(0, (now - lostAt) / 1000),
+    km,
+    nextName: next ? next.name || `WP ${next.seq}` : null,
+    mah: cmp.realNow + add,
+    landingDue: plannedNow >= last.eta - t0,
   };
 }

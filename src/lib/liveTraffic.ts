@@ -151,14 +151,19 @@ export interface GpsLive {
  * Application GCS : partage la position GPS du drone avec le drone port (table live_flights, source 'gps'),
  * toutes les 5 s tant que `live` est fourni ; la ligne est retirée 2 min après l'atterrissage ou à l'arrêt.
  * Elle remplace celle de la page Planification du même compte pendant le vol.
+ * `stale` = télémétrie perdue : la ligne n'est plus rafraîchie (ni retirée). Sinon la base lui donnerait l'heure
+ * du moment et les autres portables prendraient une position figée pour une position suivie en direct ;
+ * là, son âge augmente et leur radar l'affiche comme signal ancien.
  */
-export function useGpsShare({ enabled, userId, droneId, dronePortId, live }: {
-  enabled: boolean; userId: string; droneId: string; dronePortId: string | null; live: GpsLive | null;
+export function useGpsShare({ enabled, userId, droneId, dronePortId, live, stale = false }: {
+  enabled: boolean; userId: string; droneId: string; dronePortId: string | null; live: GpsLive | null; stale?: boolean;
 }) {
   const [error, setError] = useState<string | null>(null);
   const [sharing, setSharing] = useState(false);
   const latest = useRef<GpsLive | null>(live);
   latest.current = live;
+  const staleRef = useRef(stale);
+  staleRef.current = stale;
   const arrivedAt = useRef<number | null>(null);
   const active = enabled && !!droneId && !!dronePortId;
 
@@ -170,7 +175,7 @@ export function useGpsShare({ enabled, userId, droneId, dronePortId, live }: {
       if (alive) setSharing(false);
     };
     const tick = async () => {
-      if (busy) return;
+      if (busy || staleRef.current) return;
       busy = true;
       try {
         const l = latest.current;

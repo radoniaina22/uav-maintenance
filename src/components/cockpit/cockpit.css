@@ -801,3 +801,14 @@
 .ck-hf li strong { font-size: 14px; }
 .ck-hf li span { font-size: 12.5px; color: var(--ck-dim); }
 .ck-hf li .ck-btn { flex: none; }
+
+/* Perte de liaison en vol : chiffres figés à la dernière donnée, grisés ; estimation d'après le plan en dessous */
+.ck-panel.is-stale > :not(.ck-panel-head):not(.ck-dev-loss) { opacity: 0.4; filter: grayscale(1); }
+.ck-stale-tag { color: var(--ck-warn, #f5a623); font-weight: 600; }
+.ck-dev-loss { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; padding: 6px 8px; border: 1px dashed var(--ck-warn, #f5a623); border-radius: 6px; font-size: 13px; color: var(--ck-soft); }
+.ck-dev-loss > b { color: var(--ck-warn, #f5a623); font-weight: 600; }
+/* Bilan d'un vol à la fin non observée : valeurs de fin relevées par le pilote */
+.ck-endfix { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px dashed var(--ck-warn); border-radius: 6px; }
+.ck-endfix > b { color: var(--ck-warn); font-weight: 600; }
+.ck-endfix .ck-field.is-inline { flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.ck-endfix input.ck-select { width: 9em; }

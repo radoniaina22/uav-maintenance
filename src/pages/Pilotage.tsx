@@ -18,7 +18,7 @@ import type { FlightEvent, FlightSummary, PhaseId } from '../lib/tlog/flight';
 import { ReplaySource, gcsBridge, startLive } from '../lib/tlog/source';
 import type { GcsUpdate, PacketSink } from '../lib/tlog/source';
 import { flightWarnings, mgTime, toFlightFields } from '../lib/tlog/flightFields';
-import { DEVIATION_DANGER_PCT, DEVIATION_WARN_PCT, LANDING_V_WARN_MARGIN, MARGIN_WARN_PCT, compareFlight } from '../lib/tlog/compare';
+import { DEVIATION_DANGER_PCT, DEVIATION_WARN_PCT, LANDING_V_WARN_MARGIN, MARGIN_WARN_PCT, compareFlight, estimateDuringLoss } from '../lib/tlog/compare';
 import type { Comparison } from '../lib/tlog/compare';
 import { WindpathEngine, missionSignature } from '../lib/windpathEngine';
 import type { WindpathEstimate } from '../lib/windpathEngine';
@@ -107,6 +107,20 @@ type EstState =
   | { status: 'calcul'; key: string }
   | { status: 'ok'; key: string; est: WindpathEstimate; atTakeoff: boolean }
   | { status: 'erreur'; key: string; message: string };
+
+/** dernière estimation réussie, gardée sur le poste : reprise après un redémarrage de l'application sans internet */
+const EST_STORE = 'uav.gcs.estimate';
+/** au-delà, une estimation gardée n'est plus reprise (vent d'un autre moment de la journée) */
+const EST_KEEP_MS = 12 * 3600_000;
+interface KeptEstimate { base: string; est: WindpathEstimate; atTakeoff: boolean }
+/** clé d'estimation sans le moment du calcul (sol / décollage) : même mission, même pack, même colis */
+const estBase = (key: string) => key.slice(0, key.lastIndexOf('#'));
+function readKeptEstimate(): KeptEstimate | null {
+  try {
+    const k = JSON.parse(localStorage.getItem(EST_STORE) ?? 'null') as KeptEstimate | null;
+    return k?.est?.points?.length && Date.now() - k.est.computedAt < EST_KEEP_MS ? k : null;
+  } catch { return null; }
+}
 
 const devLevel = (d: number | null): CkLevel | null => (d == null ? null : d > DEVIATION_DANGER_PCT ? 'danger' : d > DEVIATION_WARN_PCT ? 'warn' : 'ok');
 
@@ -348,7 +362,18 @@ export default function Pilotage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [estKey, estimate.status]);
 
-  const est = estimate.status === 'ok' ? estimate.est : null;
+  // Recalcul au décollage (ou au redémarrage) impossible, en général faute d'internet (vent Open-Meteo) :
+  // on garde la dernière estimation réussie pour la même mission, le même pack et le même colis.
+  // Sans elle, plus de courbe prévue ni d'alerte d'écart, de marge ou de tension en plein vol.
+  const kept = useRef<KeptEstimate | null>(null);
+  if (kept.current === null && mode === 'direct') kept.current = readKeptEstimate();
+  useEffect(() => {
+    if (estimate.status !== 'ok' || mode !== 'direct') return;
+    kept.current = { base: estBase(estimate.key), est: estimate.est, atTakeoff: estimate.atTakeoff };
+    try { localStorage.setItem(EST_STORE, JSON.stringify(kept.current)); } catch { /* stockage plein */ }
+  }, [estimate, mode]);
+  const fallbackEst = estimate.status !== 'ok' && estKey && kept.current?.base === estBase(estKey) ? kept.current : null;
+  const est = estimate.status === 'ok' ? estimate.est : fallbackEst?.est ?? null;
   const cmp: Comparison | null = useMemo(() => {
     if (!est) return null;
     const e = engine.current;
@@ -361,7 +386,9 @@ export default function Pilotage() {
 
   // ---- état général ----
   const phase: PhaseId = live ? t.phase : flight?.disarmedAt ? 'pose' : 'sol';
-  const landed = !!flight?.disarmedAt && !live;
+  // fin non observée (télémétrie perdue, drone retrouvé désarmé ou redémarré) : vol terminé, bilan à compléter
+  const endUnknown = !live && !!flight && !flight.disarmedAt && flight.lostAt != null;
+  const landed = (!!flight?.disarmedAt || endUnknown) && !live;
   const flying = !!live && flight?.takeoffAt != null && !flight.disarmedAt;
   const hasTelemetry = t.sysid !== null;
   const linkAge = mode === 'direct' && t.lastPacketAt != null ? (Date.now() - t.lastPacketAt) / 1000 : null;
@@ -377,7 +404,7 @@ export default function Pilotage() {
   const stepTime = (id: PhaseId | 'largage') => (flight
     ? ({ sol: flight.armedAt, decollage: flight.takeoffAt, croisiere: flight.transitionAt, largage: flight.dropAt, retour: flight.dropAt, atterrissage: flight.landingStartAt, pose: flight.disarmedAt } as Record<string, number | null>)[id]
     : null);
-  const flightMs = flight?.takeoffAt ? ((landed ? flight.disarmedAt : wallNow) ?? flight.takeoffAt) - flight.takeoffAt : null;
+  const flightMs = flight?.takeoffAt ? ((landed ? flight.disarmedAt ?? flight.lostAt : wallNow) ?? flight.takeoffAt) - flight.takeoffAt : null;
 
   // ---- énergie ----
   const vt = est ? est.vtolUnmetered.takeoff + est.vtolUnmetered.landing : 0;
@@ -444,8 +471,11 @@ export default function Pilotage() {
   const dropTime = flight?.dropAt ?? (dropRow ? projAt(dropRow.estRel) : null);
 
   const lastEvents = events.current.slice(-4).reverse();
-  const estLine = est
-    ? `WindPath ${estimate.status === 'ok' && estimate.atTakeoff ? 'recalculé au décollage' : 'calculé au sol'} · ${num(est.totalKm, 1)} km · pack ${est.batteryType} Ah${cap ? ` ${num(cap)} mAh` : ''} · colis ${num(est.payloadKg, 1)} kg${mode === 'rejeu' ? ' · vent du jour (rejeu)' : ''}`
+  const estWhen = (atTakeoff: boolean, e: WindpathEstimate) => (atTakeoff ? 'recalculé au décollage' : `calculé au sol à ${hm(e.computedAt)}`);
+  const estLine = fallbackEst && estimate.status === 'erreur'
+    ? `Recalcul WindPath impossible (internet ?) : estimation ${estWhen(fallbackEst.atTakeoff, fallbackEst.est)} conservée`
+    : est
+    ? `WindPath ${estimate.status === 'ok' ? estWhen(estimate.atTakeoff, est) : fallbackEst ? `${estWhen(fallbackEst.atTakeoff, est)} (recalcul en cours)` : 'calculé au sol'} · ${num(est.totalKm, 1)} km · pack ${est.batteryType} Ah${cap ? ` ${num(cap)} mAh` : ''} · colis ${num(est.payloadKg, 1)} kg${mode === 'rejeu' ? ' · vent du jour (rejeu)' : ''}`
     : estimate.status === 'calcul' ? 'Calcul WindPath en cours (vent Open-Meteo)…'
       : estimate.status === 'erreur' ? `Estimation impossible : ${estimate.message}`
         : mission ? 'Mission lue' : 'En attente de la mission';
@@ -561,6 +591,11 @@ export default function Pilotage() {
   /** écart réel − prévu au même point, et à l'arrivée (projection, ou réel une fois posé) */
   const devMah = cmp?.realNow != null && cmp.estNow != null && cmp.deviationPct != null ? cmp.realNow - cmp.estNow : null;
   const endDevMah = cmp?.projectedMah != null && est && flight?.takeoffAt ? cmp.projectedMah - est.totalMah : null;
+  // perte de liaison en vol : chiffres figés à la dernière donnée (grisés) + estimation d'après le plan
+  const frozenNow = flying && linkLost && t.lastPacketAt != null;
+  const lossEst = frozenNow && est && cmp && flight?.takeoffAt != null
+    ? estimateDuringLoss(est, cmp, t.lastPacketAt!, flight.takeoffAt, Date.now()) : null;
+  const frozenLabel = frozenNow ? `figé depuis ${chrono(Date.now() - t.lastPacketAt!)}` : null;
 
   // ---- contrôle avant vol (au sol, carte Préparation) ----
   const appliedPack = refs.data && applied?.packId ? refs.data.packs.find((p) => p.id === applied.packId) ?? null : null;
@@ -635,7 +670,7 @@ export default function Pilotage() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasTelemetry, mission, est, landed, flight?.takeoffAt, t.pos?.lat, t.pos?.lon, t.relAlt, phase, next?.seq, cmp?.delayS, cmp?.projectedLandingAt]);
-  const gps = useGpsShare({ enabled: mode === 'direct' && !testMode, userId: session.user.id, droneId, dronePortId: drone?.drone_port_id ?? null, live: gpsLive });
+  const gps = useGpsShare({ enabled: mode === 'direct' && !testMode, userId: session.user.id, droneId, dronePortId: drone?.drone_port_id ?? null, live: gpsLive, stale: linkLost });
   // ---- onglet Instruments : état lu à chaque image par les instruments analogiques ----
   const analogInfo = useRef<AnalogInfo | null>(null);
   analogInfo.current = {
@@ -786,14 +821,14 @@ export default function Pilotage() {
           {/* ---- centre : énergie + écart, puis courbes ---- */}
           <div className="ck-center">
             <div className="ck-hero">
-              <Panel title="Énergie batterie" led={marginLevel} className="ck-energy" style={{ ['--i' as string]: 2 }}
-                right={applied?.packId ? energy.label : undefined}>
+              <Panel title="Énergie batterie" led={marginLevel} className={`ck-energy${frozenNow ? ' is-stale' : ''}`} style={{ ['--i' as string]: 2 }}
+                right={frozenLabel ? <span className="ck-stale-tag">{frozenLabel}</span> : applied?.packId ? energy.label : undefined}>
                 <EnergyRing capacity={cap} usedNow={usedNow} projected={cmp?.projectedTotalMah ?? null} estimated={estTotal}
                   reserveFrom={reserveFrom} remainingPct={cmp?.remainingPct ?? null} marginPct={cmp?.marginPct ?? null} level={marginLevel} landed={landed} />
                 {/* au sol et au bilan : budget prévu par WindPath ; en vol : compteurs en direct */}
                 {est && (!flight?.takeoffAt || landed) ? (
                   <BudgetBar capacity={cap} cruiseMah={est.totalMah} vtolMah={vt} reserveFraction={est.reserveFraction}
-                    realMah={landed ? usedNow : null} />
+                    realMah={landed && !endUnknown ? usedNow : null} />
                 ) : (
                 <div className="ck-row3">
                   <Readout label="Compteur" value={t.mainMah} unit="mAh" size="sm" sub="depuis mise sous tension" />
@@ -802,8 +837,8 @@ export default function Pilotage() {
                 </div>
                 )}
               </Panel>
-              <Panel title="Écart réel / estimation" led={devLevel(cmp?.deviationPct ?? null)} className="ck-deviation" style={{ ['--i' as string]: 3 }}
-                right={cmp?.ratio != null ? `rapport croisière ${num(cmp.ratio, 2)}` : undefined}>
+              <Panel title="Écart réel / estimation" led={devLevel(cmp?.deviationPct ?? null)} className={`ck-deviation${frozenNow ? ' is-stale' : ''}`} style={{ ['--i' as string]: 3 }}
+                right={frozenLabel ? <span className="ck-stale-tag">{frozenLabel}</span> : cmp?.ratio != null ? `rapport croisière ${num(cmp.ratio, 2)}` : undefined}>
                 <div className="ck-dev-main">
                   <Readout label="Au même point" value={devMah} text={devMah != null ? signed(devMah) : undefined} unit="mAh" size="lg" level={devLevel(cmp?.deviationPct ?? null)} />
                   <span className="ck-dev-pct" style={{ color: levelColor(devLevel(cmp?.deviationPct ?? null)) }}>{cmp?.deviationPct != null ? `${signed(cmp.deviationPct)} %` : '—'}</span>
@@ -812,8 +847,19 @@ export default function Pilotage() {
                 <div className="ck-dev-vals">
                   <span><i style={{ background: CK.real }} />réel <b>{cmp?.realNow != null ? num(cmp.realNow) : '—'}</b></span>
                   <span><i style={{ background: CK.est }} />prévu <b>{cmp?.estNow != null ? num(cmp.estNow) : '—'}</b></span>
-                  <span className="ck-dev-end">arrivée{!landed && endDevMah != null ? ' (projeté)' : ''} <b>{endDevMah != null ? `${signed(endDevMah)} mAh` : '—'}</b></span>
+                  <span className="ck-dev-end">arrivée{(!landed || endUnknown) && endDevMah != null ? ' (projeté)' : ''} <b>{endDevMah != null ? `${signed(endDevMah)} mAh` : '—'}</b></span>
                 </div>
+                {frozenNow && (
+                  <div className="ck-dev-loss" role="status">
+                    <b>Sans liaison · estimé d'après le plan, pas mesuré</b>
+                    {lossEst ? (
+                      <span>
+                        {lossEst.landingDue ? 'atterrissage prévu dépassé' : <>≈ {num(lossEst.km, 1)} km{lossEst.nextName ? `, vers ${lossEst.nextName}` : ''}</>}
+                        {' · '}conso ≈ <b>{num(lossEst.mah)}</b> mAh
+                      </span>
+                    ) : <span>chiffres ci-dessus : dernière donnée reçue</span>}
+                  </div>
+                )}
               </Panel>
             </div>
             <Panel title="Consommation le long de la mission" className="ck-chart-panel" style={{ ['--i' as string]: 4 }}
@@ -859,7 +905,8 @@ export default function Pilotage() {
                 onEdit={() => setShowPrep(true)} onQrfCause={(c) => { if (applied) { setApplied({ ...applied, qrfCause: c }); setPrep((p) => (p ? { ...p, qrfCause: c } : p)); } }}
                 onOpen={openFlight}
                 myPilotId={myPilot?.id ?? null}
-                onSwitchTo={gcsUi ? (target) => gcsUi.openSwitch({ target }) : undefined} />
+                onSwitchTo={gcsUi ? (target) => gcsUi.openSwitch({ target }) : undefined}
+                droneNow={hasTelemetry && !linkLost ? { mah: t.mainMah, v: t.mainV } : null} />
               {newPlan && !lastSaved && (
                 <div className="ck-next-plan">
                   <span>Nouveau plan lu pour le vol suivant. Enregistrez ce vol, ou passez au suivant sans l'enregistrer.</span>
@@ -1007,7 +1054,9 @@ Dossier des tlogs (secours) : ${logDir}` : ''}`}>{status?.message ?? 'Démarrage
               Mise à jour {update.version} · {flying ? 'à la fermeture' : 'redémarrer'}
             </button>
           )}
-          {gps.sharing && <span className="ck-dim" title="Position GPS du drone visible par le drone port (page Planification)">● partagé</span>}
+          {gps.sharing && (linkLost
+            ? <span className="ck-dim" title="Liaison télémétrie perdue : la position n'est plus rafraîchie, les autres portables la voient vieillir">○ partage suspendu</span>
+            : <span className="ck-dim" title="Position GPS du drone visible par le drone port (page Planification)">● partagé</span>)}
           {appVersion && <span className="ck-dim" title={update?.state === 'erreur' ? `Mise à jour : ${update.message}` : update?.state === 'telechargement' ? `Téléchargement de la version ${update.version}…` : "Version de l'application Windows"}>v{appVersion}{update?.state === 'telechargement' ? ' ↓' : ''}</span>}
           {hasTelemetry && (
             <button type="button" className={`ck-btn${testMode ? ' is-test' : ''}`} aria-pressed={testMode}
@@ -1241,7 +1290,7 @@ function PrepModal({ onClose, children }: { onClose: () => void; children: React
 }
 
 /** Après l'atterrissage : estimation contre réel par tronçon, et valeurs du vol qui seront enregistrées */
-function Debrief({ f, cmp, est, drone, refs, prep, testMode, health, onEdit, onQrfCause, onOpen, myPilotId, onSwitchTo }: {
+function Debrief({ f, cmp, est, drone, refs, prep, testMode, health, onEdit, onQrfCause, onOpen, myPilotId, onSwitchTo, droneNow }: {
   f: FlightSummary; cmp: Comparison | null; est: WindpathEstimate | null; drone: Drone | null; testMode: boolean;
   health: { summary: HealthSummary; findings: HealthFinding[] } | null;
   refs: PrepRefs | null; prep: Prep | null; onEdit: () => void; onQrfCause: (c: QrfCause | '') => void; onOpen: (id: string, crm: boolean) => void;
@@ -1249,8 +1298,20 @@ function Debrief({ f, cmp, est, drone, refs, prep, testMode, health, onEdit, onQ
   myPilotId: string | null;
   /** application GCS : passer au compte du commandant (code PIN) */
   onSwitchTo?: (target: { pilotId: string; name: string }) => void;
+  /** compteur et tension actuels du drone (fin non observée : aide à la saisie, faux si le drone a redémarré) */
+  droneNow?: { mah: number | null; v: number | null } | null;
 }) {
   const ff = toFlightFields(f);
+  // fin non observée : heure d'atterrissage, compteur et tension de fin relevés par le pilote
+  const endUnknown = f.disarmedAt === null && f.lostAt != null;
+  const [endLanding, setEndLanding] = useState('');
+  const [endMah, setEndMah] = useState('');
+  const [endV, setEndV] = useState('');
+  const endMahN = endMah.trim() ? Number(endMah.replace(/\s/g, '').replace(',', '.')) : null;
+  const endVN = endV.trim() ? Number(endV.replace(',', '.')) : null;
+  const endReady = !endUnknown || (/^\d{2}:\d{2}$/.test(endLanding) && endMahN != null && endMahN > 0);
+  const estLandingAt = endUnknown && est && est.points.length > 1 && f.takeoffAt !== null
+    ? f.takeoffAt + (est.points[est.points.length - 1].eta - est.points[0].eta) + (cmp?.delayS ?? 0) * 1000 : null;
   const warnings = flightWarnings(f);
   const saved = useSavedFlight(drone ? flightKey(drone.id, f) : null, testMode ? null : tlogKey(f));
   const savedId = saved.id;
@@ -1265,7 +1326,8 @@ function Debrief({ f, cmp, est, drone, refs, prep, testMode, health, onEdit, onQ
     setSaveError(null);
     setNote(null);
     try {
-      const res = await saveTlogFlight({ drone, f, prep, refs, est, warnings, health });
+      const res = await saveTlogFlight({ drone, f, prep, refs, est, warnings, health,
+        endFix: endUnknown && endMahN != null ? { landingTime: endLanding, mah: endMahN, voltage: endVN } : null });
       if (res.queued) saved.setQueued(true);
       else {
         saved.setId(res.id);
@@ -1300,21 +1362,24 @@ function Debrief({ f, cmp, est, drone, refs, prep, testMode, health, onEdit, onQ
   const last = cmp?.rows[cmp.rows.length - 1] ?? null;
   const atDrop = f.dropAt !== null ? f.series.find((s) => s.t >= f.dropAt!)?.mah ?? null : null;
   const lines: { label: string; e: number | null; r: number | null }[] = [];
+  // fin non observée : le compteur s'arrête à la coupure, la fin du vol est inconnue (pas d'écart total trompeur)
   if (dropRow && last) {
     lines.push({ label: 'Aller', e: dropRow.estMah, r: atDrop });
-    lines.push({ label: 'Retour', e: last.estMah - dropRow.estMah, r: atDrop !== null ? f.mah - atDrop : null });
+    lines.push({ label: 'Retour', e: last.estMah - dropRow.estMah, r: atDrop !== null && !endUnknown ? f.mah - atDrop : null });
   }
-  if (last) lines.push({ label: 'Total', e: last.estMah, r: f.mah });
+  if (endUnknown && cmp?.estNow != null) lines.push({ label: 'À la coupure', e: cmp.estNow, r: cmp.realNow });
+  if (last) lines.push({ label: 'Total', e: last.estMah, r: endUnknown ? null : f.mah });
   if (est) lines.push({ label: 'VTOL', e: est.vtolUnmetered.takeoff + est.vtolUnmetered.landing, r: f.vtolSource ? f.vtolMah : null });
   const pct = (e: number | null, r: number | null) => (e && r != null ? ((r - e) / e) * 100 : null);
   const fields: [string, string][] = [
     ['Drone', drone?.code ?? 'à choisir en haut'],
     ['Décollage', ff.takeoff_time.slice(0, 5)],
     ['Largage', ff.drop_time ? `${ff.drop_time.slice(0, 5)}${f.dropEstimated ? ' (est.)' : ''}` : '—'],
-    ['Atterrissage', ff.landing_time?.slice(0, 5) ?? '—'],
+    ['Atterrissage', ff.landing_time?.slice(0, 5) ?? (endUnknown ? 'non observé' : '—')],
     ['Durée', chrono(f.disarmedAt !== null ? f.disarmedAt - takeoff : null)],
+    ...(endUnknown ? [['Coupure', `${hm(f.lostAt)} (dernière donnée)`] as [string, string]] : []),
     ['Tension', `${ff.voltage_start_v != null ? num(ff.voltage_start_v, 2) : '—'} → ${ff.voltage_end_v != null ? num(ff.voltage_end_v, 2) : '—'} V`],
-    ['Compteur', ff.consumption_mah != null ? `${num(ff.consumption_mah)} mAh` : '—'],
+    ['Compteur', ff.consumption_mah != null ? `${num(ff.consumption_mah)} mAh${endUnknown ? ' à la coupure' : ''}` : '—'],
     ['Distance', `${num(ff.distance_km, 1)} km`],
     ['Vent mesuré', ff.avg_wind_ms != null ? `${num(ff.avg_wind_ms, 1)} m/s ${cardinal(ff.wind_direction_deg)}` : '—'],
     ['Vent prévu', pe?.windMs != null ? `${num(pe.windMs, 1)} m/s ${cardinal(pe.windDirectionDeg)}` : '—'],
@@ -1351,6 +1416,35 @@ function Debrief({ f, cmp, est, drone, refs, prep, testMode, health, onEdit, onQ
           <span>{prep && refs ? prepSummary(refs, prep) : 'préparation non chargée'}</span>
           {!savedId && !saved.queued && <button type="button" className="ck-btn" onClick={onEdit} disabled={!prep}>Modifier</button>}
         </div>
+        {endUnknown && !savedId && !saved.queued && (
+          <div className="ck-endfix">
+            <b>Fin du vol non observée : relevez ces valeurs</b>
+            <label className="ck-field is-inline">
+              <span>Atterrissage<b>*</b></span>
+              <input type="time" className="ck-select" value={endLanding} onChange={(e) => setEndLanding(e.target.value.slice(0, 5))} />
+              {estLandingAt != null && <small className="ck-dim">prévu ≈ {hm(estLandingAt)}</small>}
+            </label>
+            <label className="ck-field is-inline">
+              <span>Compteur mAh<b>*</b></span>
+              <input type="text" inputMode="numeric" className="ck-select" value={endMah} onChange={(e) => setEndMah(e.target.value)} placeholder="batterie principale" />
+              {droneNow?.mah != null && droneNow.mah > f.mah && (
+                <button type="button" className="ck-btn" onClick={() => setEndMah(String(Math.round(droneNow.mah!)))}
+                  title="Compteur actuel du drone : juste seulement s'il n'a pas été redémarré depuis le vol">
+                  drone : {num(droneNow.mah)}
+                </button>
+              )}
+            </label>
+            <label className="ck-field is-inline">
+              <span>Tension de fin</span>
+              <input type="text" inputMode="decimal" className="ck-select" value={endV} onChange={(e) => setEndV(e.target.value)} placeholder="V (facultatif)" />
+              {droneNow?.v != null && (
+                <button type="button" className="ck-btn" onClick={() => setEndV(num(droneNow.v!, 2))} title="Tension actuelle du drone, au repos">
+                  drone : {num(droneNow.v, 2)} V
+                </button>
+              )}
+            </label>
+          </div>
+        )}
         {ff.qrf && !savedId && !saved.queued && (
           <label className="ck-field is-inline">
             <span>Cause du QRF<b>*</b></span>
@@ -1397,8 +1491,9 @@ function Debrief({ f, cmp, est, drone, refs, prep, testMode, health, onEdit, onQ
           <>
             {!drone && <span className="ck-prep-missing">▲ choisissez le drone en haut à gauche</span>}
             {drone && missing.length > 0 && <span className="ck-prep-missing">▲ à compléter : {missing.join(', ')}</span>}
+            {!endReady && <span className="ck-prep-missing">▲ fin du vol non observée : saisissez l'heure d'atterrissage et le compteur mAh</span>}
             <button type="button" className="ck-btn is-primary ck-save-btn" onClick={save}
-              disabled={saving || !drone || !prep || missing.length > 0 || (ff.qrf && !prep?.qrfCause)}>
+              disabled={saving || !drone || !prep || missing.length > 0 || (ff.qrf && !prep?.qrfCause) || !endReady}>
               {saving ? 'Enregistrement…' : 'Enregistrer le vol'}
             </button>
           </>
