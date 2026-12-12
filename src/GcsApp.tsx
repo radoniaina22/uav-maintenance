@@ -6,7 +6,7 @@ import { Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react
 import type { Session } from '@supabase/supabase-js';
 import { isConfigured, supabase } from './lib/supabase';
 import { AppProvider, useApp } from './lib/app';
-import { GcsUiContext, initials, isGcsChild, isLoggingOut, isSessionRejected, logoutAndForget, rememberAccount, syncTokens, useGcsAccounts } from './lib/gcs';
+import { GcsUiContext, initials, isGcsChild, isLoggingOut, isNetworkAuthError, isSessionRejected, storedSession, logoutAndForget, rememberAccount, syncTokens, useGcsAccounts } from './lib/gcs';
 import type { GcsUi } from './lib/gcs';
 import { gcsBridge } from './lib/tlog/source';
 import { gcsLog, logPageErrors } from './lib/gcsLog';
@@ -50,10 +50,17 @@ export default function GcsApp() {
 
   useEffect(() => {
     logPageErrors();
-    supabase.auth.getSession().then(({ data }) => {
+    supabase.auth.getSession().then(({ data, error }) => {
+      // démarrage sans internet, jeton expiré : la session existe encore sur le poste mais n'a pas pu être renouvelée.
+      // Le cockpit démarre avec elle (données hors ligne) et la reconnexion se fait au retour du réseau.
+      const kept = !data.session && isNetworkAuthError(error) ? storedSession() : null;
+      if (kept) {
+        lastSession.current = kept;
+        setLost({ session: kept, rejected: false });
+        gcsLog('warn', `Démarrage sans connexion au serveur : session de ${who(kept)} reprise du poste, reconnexion au retour du réseau`);
+      } else lastSession.current = data.session;
       setSession(data.session);
-      lastSession.current = data.session;
-      gcsLog('info', `${isGcsChild() ? 'Fenêtre secondaire' : 'Cockpit'} chargé · ${data.session ? `session de ${who(data.session)}` : 'aucune session'}`);
+      gcsLog('info', `${isGcsChild() ? 'Fenêtre secondaire' : 'Cockpit'} chargé · ${data.session ? `session de ${who(data.session)}` : kept ? 'session hors ligne' : 'aucune session'}`);
     });
     const { data: sub } = supabase.auth.onAuthStateChange((event, s) => {
       setSession(s);

@@ -1,5 +1,6 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
+import { cachedLoad } from './offlineCache';
 import { supabase, unwrap } from './supabase';
 import type { DronePort, MgDistrict, MgRegion, Pilot, Profile } from './types';
 
@@ -70,15 +71,19 @@ export function AppProvider({ session, children }: { session: Session; children:
 
   const load = useCallback(async () => {
     try {
-      const profile = unwrap(await supabase.from('profiles').select('*').eq('user_id', session.user.id).maybeSingle()) as Profile | null;
-      const [pilot, ports, regions, districts] = await Promise.all([
-        profile?.pilot_id
-          ? supabase.from('pilots').select('*').eq('id', profile.pilot_id).maybeSingle().then((r) => unwrap(r) as Pilot | null)
-          : Promise.resolve(null),
-        supabase.from('drone_ports').select('*').order('name').then((r) => unwrap(r) as DronePort[]),
-        supabase.from('mg_regions').select('*').order('name').then((r) => unwrap(r) as MgRegion[]),
-        supabase.from('mg_districts').select('*').order('name').then((r) => unwrap(r) as MgDistrict[]),
-      ]);
+      // application GCS : copie locale gardée sur le poste, resservie au démarrage sans internet
+      const { profile, pilot, ports, regions, districts } = await cachedLoad(`contexte.${session.user.id}`, async () => {
+        const profile = unwrap(await supabase.from('profiles').select('*').eq('user_id', session.user.id).maybeSingle()) as Profile | null;
+        const [pilot, ports, regions, districts] = await Promise.all([
+          profile?.pilot_id
+            ? supabase.from('pilots').select('*').eq('id', profile.pilot_id).maybeSingle().then((r) => unwrap(r) as Pilot | null)
+            : Promise.resolve(null),
+          supabase.from('drone_ports').select('*').order('name').then((r) => unwrap(r) as DronePort[]),
+          supabase.from('mg_regions').select('*').order('name').then((r) => unwrap(r) as MgRegion[]),
+          supabase.from('mg_districts').select('*').order('name').then((r) => unwrap(r) as MgDistrict[]),
+        ]);
+        return { profile, pilot, ports, regions, districts };
+      });
       setState({ session, profile, pilot, ports, geo: makeGeo(regions, districts) });
       setError(null);
     } catch (e) {
@@ -88,6 +93,13 @@ export function AppProvider({ session, children }: { session: Session; children:
   }, [session.user.id]);
 
   useEffect(() => { load(); }, [load]);
+  // application GCS démarrée sans internet : rechargement au retour du réseau (copie locale remplacée)
+  useEffect(() => {
+    if (!(window as { gcs?: unknown }).gcs) return;
+    const on = () => { void load(); };
+    window.addEventListener('online', on);
+    return () => window.removeEventListener('online', on);
+  }, [load]);
 
   const setPortFilter = (id: string) => {
     setAdminFilter(id);

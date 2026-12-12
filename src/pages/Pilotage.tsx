@@ -43,6 +43,8 @@ import { useGcsUi } from '../lib/gcs';
 import { AccountMenu } from '../components/gcs/GcsAccounts';
 import { LastPosition } from '../components/cockpit/LastPosition';
 import { gcsLog } from '../lib/gcsLog';
+import { cachedLoad, useOfflineSince } from '../lib/offlineCache';
+import { mergeTraffic, useLanBroadcast, useLanTraffic } from '../lib/lanTraffic';
 import '../components/cockpit/cockpit.css';
 
 /** Seuil du failsafe batterie (BATT_LOW_VOLT), identique à WindPath (LOW_BATTERY_FAILSAFE_V) */
@@ -124,6 +126,13 @@ function readKeptEstimate(): KeptEstimate | null {
   } catch { return null; }
 }
 
+/** a plus récente que b (versions x.y.z) */
+const versionNewer = (a: string, b: string) => {
+  const pa = a.split('.').map(Number), pb = b.split('.').map(Number);
+  for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+  return false;
+};
+
 const devLevel = (d: number | null): CkLevel | null => (d == null ? null : d > DEVIATION_DANGER_PCT ? 'danger' : d > DEVIATION_WARN_PCT ? 'warn' : 'ok');
 
 export default function Pilotage() {
@@ -131,7 +140,8 @@ export default function Pilotage() {
   /** application GCS : compte du poste (changement de pilote au sol) ; null sur le site */
   const gcsUi = useGcsUi();
   const navigate = useNavigate();
-  const drones = useData(async () => unwrap(await byPort(supabase.from('drones').select('*'), portFilter).order('code')) as Drone[], [portFilter]);
+  // copies locales (application GCS) : drones, préparation du vol et historique santé restent disponibles sans internet
+  const drones = useData(() => cachedLoad(`drones.${portFilter || 'tous'}`, async () => unwrap(await byPort(supabase.from('drones').select('*'), portFilter).order('code')) as Drone[]), [portFilter]);
   const bridge = gcsBridge();
   const [mode, setMode] = useState<'direct' | 'rejeu'>(bridge ? 'direct' : 'rejeu');
   /** journal local : seulement le suivi en direct (pas les rejeux) */
@@ -276,14 +286,14 @@ export default function Pilotage() {
   const droneId = sessionChoice || byBoard?.id || localChoice || bySysid?.id || guessed || '';
   const drone = drones.data?.find((d) => d.id === droneId) ?? null;
   // santé : résumés des vols précédents du drone (signature habituelle des moteurs VTOL)
-  const healthHistory = useData(async () => {
+  const healthHistory = useData(async () => (!drone ? [] : cachedLoad(`sante.${drone.id}`, async () => {
     if (!drone) return [];
     const fl = unwrap(await supabase.from('flights').select('id, tlog_key').eq('drone_id', drone.id)
       .order('flight_date', { ascending: false }).order('takeoff_time', { ascending: false }).limit(30)) as { id: string; tlog_key: string | null }[];
     if (!fl.length) return [];
     const rows = unwrap(await supabase.from('flight_health').select('flight_id, summary').in('flight_id', fl.map((x) => x.id))) as { flight_id: string; summary: HealthSummary }[];
     return rows.map((r) => ({ key: fl.find((x) => x.id === r.flight_id)?.tlog_key ?? null, summary: r.summary }));
-  }, [drone?.id]);
+  })), [drone?.id]);
   health.current.baseline = motorBaseline((healthHistory.data ?? []).map((x) => x.summary));
   /** carte de vol reconnue (true), différente de celle enregistrée pour ce drone (false), inconnue (null) */
   const boardKnown = drone && t.boardUid ? (drone.autopilot_uid ? drone.autopilot_uid === t.boardUid : null) : null;
@@ -320,7 +330,7 @@ export default function Pilotage() {
   const slot = t.flights.length - (!live && flight ? 1 : 0);
 
   // préparation du vol : listes du drone port et valeurs proposées (mission, dernier vol, compte connecté)
-  const refs = useData<PrepRefs | null>(async () => (drone ? loadPrepRefs(drone) : null), [drone?.id]);
+  const refs = useData<PrepRefs | null>(async () => (drone ? cachedLoad(`preparation.${drone.id}`, () => loadPrepRefs(drone)) : null), [drone?.id]);
   const missionForPrep = live?.mission ?? flight?.mission ?? t.missionItems;
   // le pilote connecté en fait partie : après un changement de pilote au sol, les propositions sont refaites pour lui
   const prepKey = refs.data && drone ? `${drone.id}|${slot}|${missionSignature(missionForPrep)}|${myPilot?.id ?? ''}` : '';
@@ -489,12 +499,14 @@ export default function Pilotage() {
 
   // ---- trafic : autres vols du drone port autour de notre drone (position GPS réelle) ----
   const liveFlights = useLiveFlights(drone?.drone_port_id ?? portFilter);
+  // positions reçues des autres portables par le réseau local (sans internet), fusionnées avec celles du serveur
+  const lan = useLanTraffic(drone?.drone_port_id ?? (portFilter || null));
   const own: OwnState | null = t.pos ? {
     lat: t.pos.lat, lon: t.pos.lon, alt: t.relAlt,
     track: flying ? t.heading : null, speed: flying ? t.groundspeed : null,
   } : null;
   // ni notre propre ligne, ni le même drone suivi depuis la Planification (copilote)
-  const others = Object.values(liveFlights).filter((f) => f.user_id !== session.user.id && (!droneId || f.drone_id !== droneId)
+  const others = mergeTraffic(Object.values(liveFlights), lan.flights).filter((f) => f.user_id !== session.user.id && (!droneId || f.drone_id !== droneId)
     && Date.now() - Date.parse(f.updated_at) < STALE_MS);
   const traffic = trafficItems(others, own);
   const trafficLevel = worstTraffic(traffic);
@@ -548,7 +560,7 @@ export default function Pilotage() {
   // trafic : annoncé dès que notre drone est armé (un autre drone peut arriver au drone port avant le décollage)
   if (t.armed || flying) {
     for (const x of traffic) {
-      if (x.level === 'warn' || x.level === 'danger') spokenAlerts.push({ kind: `trafic:${x.f.user_id}`, level: x.level, text: trafficSpeech(x) });
+      if (x.level === 'warn' || x.level === 'danger') spokenAlerts.push({ kind: `trafic:${x.f.drone_id}`, level: x.level, text: trafficSpeech(x) });
     }
   }
   if (flying && (windNow.check?.level === 'warn' || windNow.check?.level === 'danger')) {
@@ -636,6 +648,13 @@ export default function Pilotage() {
   // ---- mise à jour de l'application Windows ----
   const [update, setUpdate] = useState<GcsUpdate | null>(null);
   const [appVersion, setAppVersion] = useState<string | null>(null);
+  const [latestVersion, setLatestVersion] = useState<string | null>(null);
+  useEffect(() => {
+    if (!bridge?.latestVersion) return;
+    void bridge.latestVersion().then(setLatestVersion).catch(() => undefined);
+    return bridge.onLatest?.(setLatestVersion);
+  }, [bridge]);
+  const newerAvailable = !!(appVersion && latestVersion && versionNewer(latestVersion, appVersion));
   useEffect(() => {
     if (!bridge) return;
     void bridge.getConfig().then((c) => setAppVersion(c.version));
@@ -678,6 +697,17 @@ export default function Pilotage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasTelemetry, mission, est, landed, flight?.takeoffAt, t.pos?.lat, t.pos?.lon, t.relAlt, phase, next?.seq, cmp?.delayS, cmp?.projectedLandingAt]);
   const gps = useGpsShare({ enabled: mode === 'direct' && !testMode, userId: session.user.id, droneId, dronePortId: drone?.drone_port_id ?? null, live: gpsLive, stale: linkLost });
+  // même position diffusée aux autres portables du réseau local (chaque seconde, hors liaison perdue et mode essai)
+  useLanBroadcast({ enabled: mode === 'direct' && !testMode && !linkLost, live: gpsLive, droneId, droneCode: drone?.code ?? null,
+    portId: drone?.drone_port_id ?? null, dataAt: t.lastPacketAt });
+
+  // ---- données hors ligne (copies locales du poste) : signalées, et rechargées au retour du réseau ----
+  const offlineSince = useOfflineSince();
+  useEffect(() => {
+    const on = () => { void drones.reload(); void refs.reload(); void healthHistory.reload(); };
+    window.addEventListener('online', on);
+    return () => window.removeEventListener('online', on);
+  }, [drones.reload, refs.reload, healthHistory.reload]);
 
   // ---- anti-veille : écran et portable restent allumés tant que la télémétrie arrive ou qu'un vol est en cours ----
   const telemetryRecent = t.lastPacketAt != null && Date.now() - t.lastPacketAt < 120_000;
@@ -829,6 +859,7 @@ export default function Pilotage() {
           currentRow={cmp?.currentRow ?? null}
           winds={winds}
           timeAt={(rel) => (flight?.takeoffAt ? projAt(rel) : null)}
+          lan={{ available: lan.available, peers: lan.peers }}
         />
       ) : tab === 'inst' && hasTelemetry ? (
         <AnalogPanel src={analogSrc} linkLost={linkLost} testMode={testMode} health={healthAlerts}
@@ -1094,6 +1125,11 @@ Dossier des tlogs (secours) : ${logDir}` : ''}`}>{status?.message ?? 'Démarrage
           </ul>
         )}
         <div className="ck-cmds">
+          {offlineSince != null && (
+            <span className="ck-queue" title="Pas de connexion au serveur : drones, packs, équipage et CSB viennent de la dernière copie gardée sur ce portable. Le vol sera mis en file d'attente et envoyé au retour du réseau.">
+              Données hors ligne du {new Date(offlineSince + 3 * 3600e3).toISOString().slice(8, 10)}/{new Date(offlineSince + 3 * 3600e3).toISOString().slice(5, 7)} {hm(offlineSince)}
+            </span>
+          )}
           {queue.jobs.length > 0 && (
             <span className="ck-queue" title={queue.jobs.map((j) => j.label).join('\n')}>
               {queue.jobs.length} vol{queue.jobs.length > 1 ? 's' : ''} en attente d'envoi
@@ -1109,6 +1145,11 @@ Dossier des tlogs (secours) : ${logDir}` : ''}`}>{status?.message ?? 'Démarrage
           {gps.sharing && (linkLost
             ? <span className="ck-dim" title="Liaison télémétrie perdue : la position n'est plus rafraîchie, les autres portables la voient vieillir">○ partage suspendu</span>
             : <span className="ck-dim" title="Position GPS du drone visible par le drone port (page Planification)">● partagé</span>)}
+          {newerAvailable && (
+            <span className="ck-queue" title={`Version ${latestVersion} disponible (installée : ${appVersion}). Installez-la avec l'installateur fourni, au sol.`}>
+              v{latestVersion} disponible : à installer
+            </span>
+          )}
           {appVersion && <span className="ck-dim" title={update?.state === 'erreur' ? `Mise à jour : ${update.message}` : update?.state === 'telechargement' ? `Téléchargement de la version ${update.version}…` : "Version de l'application Windows"}>v{appVersion}{update?.state === 'telechargement' ? ' ↓' : ''}</span>}
           {hasTelemetry && (
             <button type="button" className={`ck-btn${testMode ? ' is-test' : ''}`} aria-pressed={testMode}

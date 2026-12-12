@@ -68,6 +68,10 @@ export async function switchAccount(userId: string, pin: string): Promise<Switch
   if (!r.ok) return r;
   await leaveAccount();
   const { error } = await supabase.auth.setSession(r.tokens);
+  // hors ligne : le serveur n'a pas pu vérifier la session ; le jeton du poste reste valable (ne pas l'effacer)
+  if (error && isNetworkAuthError(error)) {
+    return { ok: false, message: 'Pas de connexion au serveur : le changement de pilote demande internet. Réessayez au retour du réseau.' };
+  }
   if (error) {
     await b.accountExpire?.(userId);
     return { ok: false, needPassword: true, message: 'Session expirée sur ce poste : saisissez le mot de passe' };
@@ -99,6 +103,22 @@ export async function logoutAndForget() {
   if (id) { try { await gcsBridge()?.accountForget?.(id); } catch { /* déjà retiré */ } }
   loggingOut = true;
   try { await supabase.auth.signOut({ scope: 'local' }); } finally { loggingOut = false; }
+}
+
+/** échec réseau de l'authentification (hors ligne, serveur injoignable) : rien n'est refusé, on réessaiera */
+export const isNetworkAuthError = (e: { name?: string; status?: number } | null) =>
+  !!e && (e.name === 'AuthRetryableFetchError' || e.status === 0);
+
+/**
+ * Session gardée sur le poste, lue directement : au démarrage sans internet avec un jeton expiré,
+ * la bibliothèque répond « aucune session » alors que la session existe encore (renouvellement impossible).
+ */
+export function storedSession(): Session | null {
+  try {
+    const key = (supabase.auth as unknown as { storageKey?: string }).storageKey;
+    const s = key ? JSON.parse(localStorage.getItem(key) ?? 'null') as Session | null : null;
+    return s?.access_token && s.refresh_token && s.user?.id ? s : null;
+  } catch { return null; }
 }
 
 /** refus définitif du serveur d'authentification : inutile de réessayer avec ces jetons */

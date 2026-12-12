@@ -37,4 +37,11 @@ contextBridge.exposeInMainWorld('gcs', {
   log: (level, message) => ipcRenderer.invoke('gcs:log', { level, message }),
   openLogs: () => ipcRenderer.invoke('gcs:openLogs'),
   keepAwake: (on) => ipcRenderer.invoke('gcs:keepAwake', !!on),
+  // trafic entre les portables du drone port par le réseau local (0.6.4+)
+  lanSend: (msg) => ipcRenderer.invoke('gcs:lanSend', msg),
+  lanInfo: () => ipcRenderer.invoke('gcs:lanInfo'),
+  onLan: (cb) => on('gcs:lan', cb),
+  // dernière version publiée avec le site (sans installateur)
+  latestVersion: () => ipcRenderer.invoke('gcs:latestVersion'),
+  onLatest: (cb) => on('gcs:latest', cb),
 });

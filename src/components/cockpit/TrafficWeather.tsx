@@ -58,6 +58,8 @@ export function TrafficWeather(props: {
   winds: Map<number, { ms: number; dir: number | null }>;
   /** heure de passage projetée d'un point (décalage depuis le décollage prévu), null au sol */
   timeAt: (estRel: number) => number | null;
+  /** trafic par le réseau local (application Windows 0.6.4+) : autres GCS entendus */
+  lan?: { available: boolean; peers: number };
 }) {
   const { items, wind } = props;
   const tLevel = worstTraffic(items);
@@ -73,6 +75,14 @@ export function TrafficWeather(props: {
           <TrafficScope center={center} own={props.own} route={props.ownRoute} drop={props.drop} home={home} items={items} />
         ) : <div className="ck-empty">Position inconnue : en attente du GPS du drone</div>}
         <TrafficList items={items} hasOwn={!!props.own} />
+        {props.lan?.available && (
+          <div className={`ck-tw-lan${props.lan.peers ? '' : ' is-warn'}`}
+            title="Positions échangées directement entre les portables du drone port, sans internet ; le serveur reste la seconde voie">
+            {props.lan.peers
+              ? `Réseau local : ${props.lan.peers} autre${props.lan.peers > 1 ? 's' : ''} GCS entendu${props.lan.peers > 1 ? 's' : ''}`
+              : 'Réseau local : aucun autre GCS entendu (autre portable éteint, pare-feu Windows ou Wi-Fi qui isole les appareils ?)'}
+          </div>
+        )}
       </Panel>
       <div className="ck-tw-col">
         <Panel title="Vent sur le tronçon" led={wind.check?.level ?? null} className="ck-tw-wind" style={{ ['--i' as string]: 2 }}
@@ -291,7 +301,7 @@ function TrafficList({ items, hasOwn }: { items: TrafficItem[]; hasOwn: boolean 
             <span className="ck-tw-alt">{i.dAlt != null ? `${i.dAlt >= 0 ? '+' : '−'}${num(Math.abs(Math.round(i.dAlt)))} m` : i.f.altitude_m != null ? `${num(i.f.altitude_m)} m` : ''}</span>
             <small>
               {[i.f.status === 'vol' ? i.f.phase ?? 'en vol' : i.f.status === 'arrive' ? 'arrivé' : 'au sol',
-                i.f.pilot_name, i.gps ? 'GPS' : 'position estimée (plan)', stale ? `signal ${Math.round(i.ageS)} s` : null, trend,
+                i.f.pilot_name, i.gps ? (i.f.via === 'lan' ? 'GPS · réseau local' : 'GPS') : 'position estimée (plan)', stale ? `signal ${Math.round(i.ageS)} s` : null, trend,
                 !hasOwn ? 'distance : GPS du drone attendu' : null].filter(Boolean).join(' · ')}
             </small>
           </li>

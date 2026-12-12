@@ -545,6 +545,8 @@ export interface LiveFlight {
   /** énergie restante projetée à l'atterrissage (% du pack), application GCS */
   battery_pct: number | null;
   updated_at: string;
+  /** côté application seulement : position reçue d'un autre portable par le réseau local (pas du serveur) */
+  via?: 'lan';
 }
 
 /** Estimation WindPath retenue pour un vol (prévu), comparée au réel */

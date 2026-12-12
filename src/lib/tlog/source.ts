@@ -43,6 +43,13 @@ export interface GcsBridge {
   openLogs?(): Promise<boolean>;
   /** empêche la mise en veille de l'écran et du portable (télémétrie reçue ou vol en cours) */
   keepAwake?(on: boolean): Promise<boolean>;
+  /** trafic par le réseau local (versions 0.6.4+) : voir src/lib/lanTraffic.ts */
+  lanSend?(msg: Record<string, unknown>): Promise<boolean>;
+  lanInfo?(): Promise<{ port: number; instance: string; error: string | null }>;
+  /** dernière version de l'application publiée avec le site (null = pas encore lue) */
+  latestVersion?(): Promise<string | null>;
+  onLatest?(cb: (version: string) => void): () => void;
+  onLan?(cb: (msg: Record<string, unknown> & { instance: string; from: string; receivedAt: number; sentAt: number }) => void): () => void;
 }
 
 export interface GcsTokens { access_token: string; refresh_token: string }

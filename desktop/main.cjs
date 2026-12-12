@@ -100,6 +100,58 @@ ipcMain.handle('gcs:keepAwake', (_e, on) => {
   return awakeId !== null;
 });
 
+// ---------------------------------------------------------------------------------------------
+// Trafic entre les portables GCS d'un même drone port, par le réseau local (sans internet ni serveur) :
+// chaque application diffuse en UDP (broadcast) la position GPS de son drone toutes les secondes et un signe
+// de vie toutes les 5 s ; les autres la reçoivent et l'ajoutent au radar. Le serveur (live_flights) reste la seconde voie.
+// Contenu : code et identifiant du drone, drone port, position ; ni compte, ni nom, ni jeton.
+// Windows demande une fois d'autoriser l'application sur le réseau (pare-feu, réseaux privés).
+const LAN_PORT = 14650;
+const LAN_MAGIC = 'uav-gcs-lan';
+const LAN_INSTANCE = crypto.randomBytes(6).toString('hex');
+let lanSock = null;
+let lanError = null;
+/** adresses de diffusion : générale + celle de chaque réseau IPv4 du poste (certains routeurs ne relaient que la seconde) */
+function lanTargets() {
+  const out = new Set(['255.255.255.255']);
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const i of list ?? []) {
+      if (i.family !== 'IPv4' || i.internal || !i.netmask) continue;
+      const ip = i.address.split('.').map(Number), mask = i.netmask.split('.').map(Number);
+      out.add(ip.map((b, k) => (b & mask[k]) | (~mask[k] & 255)).join('.'));
+    }
+  }
+  return [...out];
+}
+function startLan() {
+  if (lanSock) return;
+  const sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+  sock.on('error', (e) => {
+    lanError = e.message;
+    log('warn', `Réseau local (trafic) : ${e.message}`);
+  });
+  sock.on('message', (buf, rinfo) => {
+    let m;
+    try { m = JSON.parse(buf.toString('utf8')); } catch { return; }
+    if (!m || m.magic !== LAN_MAGIC || m.v !== 1 || m.instance === LAN_INSTANCE || typeof m.instance !== 'string') return;
+    const msg = { ...m, from: rinfo.address, receivedAt: Date.now() };
+    BrowserWindow.getAllWindows().forEach((w) => { if (!w.isDestroyed()) w.webContents.send('gcs:lan', msg); });
+  });
+  sock.bind(LAN_PORT, () => {
+    try { sock.setBroadcast(true); } catch (e) { lanError = e.message; }
+    log('info', `Réseau local (trafic) : écoute sur le port UDP ${LAN_PORT}, diffusion vers ${lanTargets().join(', ')}`);
+  });
+  lanSock = sock;
+}
+ipcMain.handle('gcs:lanSend', (_e, msg) => {
+  if (!lanSock || !msg || typeof msg !== 'object') return false;
+  const buf = Buffer.from(JSON.stringify({ ...msg, magic: LAN_MAGIC, v: 1, instance: LAN_INSTANCE, sentAt: Date.now() }));
+  if (buf.length > 1400) return false;
+  for (const host of lanTargets()) lanSock.send(buf, LAN_PORT, host, () => undefined);
+  return true;
+});
+ipcMain.handle('gcs:lanInfo', () => ({ port: LAN_PORT, instance: LAN_INSTANCE, error: lanError }));
+
 const configPath = () => path.join(app.getPath('userData'), 'config.json');
 function readConfig() {
   try { return JSON.parse(fs.readFileSync(configPath(), 'utf8')); } catch { return {}; }
@@ -557,6 +609,26 @@ function setupUpdates(win) {
   setInterval(check, 4 * 3600 * 1000);
 }
 ipcMain.handle('gcs:updateState', () => update);
+
+// Dernière version publiée avec le site (gcs-version.json, sans installateur) : signalée dans le pied du cockpit.
+let latestVersion = null;
+const newer = (a, b) => {
+  const pa = String(a).split('.').map(Number), pb = String(b).split('.').map(Number);
+  for (let i = 0; i < 3; i++) { if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0); }
+  return false;
+};
+async function checkLatestVersion() {
+  try {
+    const res = await net.fetch(`${ONLINE_URL}gcs-version.json?t=${Date.now()}`, { cache: 'no-store' });
+    if (!res.ok) return;
+    const v = String((await res.json())?.version ?? '');
+    if (!/^\d+\.\d+\.\d+$/.test(v) || v === latestVersion) return;
+    latestVersion = v;
+    if (newer(v, APP_VERSION)) log('warn', `Nouvelle version ${v} disponible (installée : ${APP_VERSION})`);
+    BrowserWindow.getAllWindows().forEach((w) => { if (!w.isDestroyed()) w.webContents.send('gcs:latest', latestVersion); });
+  } catch { /* hors ligne : nouvel essai plus tard */ }
+}
+ipcMain.handle('gcs:latestVersion', () => latestVersion);
 ipcMain.handle('gcs:installUpdate', () => {
   if (update.state === 'prete' && autoUpdater) setImmediate(() => autoUpdater.quitAndInstall(false, true));
   return update.state === 'prete';
@@ -572,7 +644,10 @@ else {
     pruneLogs();
     log('info', `Démarrage UAV Maintenance GCS ${APP_VERSION}${app.isPackaged ? '' : ' (développement)'} · Windows ${os.release()} · ${os.hostname()}`);
     serveBundledSite();
+    startLan();
     setupUpdates(createWindow());
+    setTimeout(checkLatestVersion, 15_000);
+    setInterval(checkLatestVersion, 3 * 3600_000);
   });
   app.on('window-all-closed', () => app.quit());
   app.on('before-quit', () => log('info', 'Fermeture de l\'application'));
