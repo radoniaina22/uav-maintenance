@@ -602,14 +602,18 @@ export default function Pilotage() {
   }, [bridge]);
 
   // ---- position GPS partagée avec le drone port (application GCS, en direct, hors mode essai) ----
+  // La position est partagée dès que le drone envoie sa télémétrie, même si la mission n'a pas été lue
+  // (plan écrit sans « Read » dans Mission Planner, application lancée après l'envoi) : sans elle, les autres
+  // portables ne voyaient pas ce drone sur leur radar. Route et point de largage seulement si la mission est connue.
   const gpsLive: GpsLive | null = useMemo(() => {
-    if (!hasTelemetry || !mission?.length) return null;
+    if (!hasTelemetry || (!mission?.length && !t.pos)) return null;
+    const wps = (mission ?? []).filter((m) => m.lat || m.lon);
     const route = est
       ? est.points.map((p) => [p.lat, p.lon, p.alt] as [number, number, number | null])
-      : mission.filter((m) => m.lat || m.lon).map((m) => [m.lat, m.lon, m.alt] as [number, number, number | null]);
+      : wps.map((m) => [m.lat, m.lon, m.alt] as [number, number, number | null]);
     const dropSeq = est ? est.points.findIndex((p) => p.drop) : (() => {
-      const d = findDropPoint(mission);
-      return d ? mission.filter((m) => m.lat || m.lon).findIndex((m) => m.seq === d.seq) : -1;
+      const d = mission?.length ? findDropPoint(mission) : null;
+      return d ? wps.findIndex((m) => m.seq === d.seq) : -1;
     })();
     const iso = (x: number | null | undefined) => (x == null ? null : new Date(x).toISOString());
     return {
@@ -624,8 +628,8 @@ export default function Pilotage() {
       delay_s: cmp?.delayS != null ? Math.round(cmp.delayS) : null,
       takeoff_at: iso(flight?.takeoffAt),
       landing_eta: iso(cmp?.projectedLandingAt),
-      mission_name: 'Mission lue dans le drone (application GCS)',
-      route: route.slice(0, 500),
+      mission_name: mission?.length ? 'Mission lue dans le drone (application GCS)' : 'Mission non lue (application GCS)',
+      route: route.length ? route.slice(0, 500) : null,
       drop_index: dropSeq >= 0 ? dropSeq : null,
       battery_pct: cmp?.remainingPct != null ? Math.round(Math.max(-50, Math.min(150, cmp.remainingPct))) : null,
     };

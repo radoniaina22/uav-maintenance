@@ -245,3 +245,28 @@
   .gx-dots.is-error { animation: none; }
   .gx-dots i { transition: none; }
 }
+
+/* Session perdue en cours d'utilisation : bandeau au-dessus du cockpit (qui reste affiché) */
+.gx-lost {
+  position: fixed;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2500;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  max-width: min(960px, calc(100vw - 24px));
+  padding: 8px 10px 8px 14px;
+  border: 1px solid var(--gx-warn);
+  border-left-width: 4px;
+  border-radius: 8px;
+  background: #1d1606;
+  color: var(--gx-text);
+  font-family: var(--gx-font);
+  font-size: 14px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
+}
+.gx-lost.is-danger { border-color: var(--gx-danger); background: #230b0c; }
+.gx-lost b { font-weight: 600; }
+.gx-lost .gx-btn { flex: none; }

@@ -5,8 +5,36 @@ const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
 
 export const isConfigured = Boolean(url && anonKey);
 
+/** refus définitifs du renouvellement de session (jeton révoqué, session supprimée…) : la déconnexion est justifiée */
+const REFRESH_REJECTED = new Set([
+  'refresh_token_not_found', 'refresh_token_already_used', 'session_not_found', 'session_expired',
+  'user_not_found', 'user_banned', 'bad_jwt', 'invalid_credentials',
+]);
+
+/**
+ * Renouvellement de session sur un réseau instable (terrain, 4G) : la bibliothèque d'authentification
+ * déconnecte l'utilisateur sur toute réponse d'erreur qu'elle ne classe pas « réseau » (page HTML d'un proxy,
+ * 429, 408…), alors que la session est toujours valide côté serveur. Seuls les refus explicites du serveur
+ * d'authentification passent ; toute autre réponse d'erreur devient une erreur réseau, réessayée plus tard.
+ */
+async function resilientFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const res = await fetch(input, init);
+  const href = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+  if (!href.includes('/auth/v1/token') || !href.includes('grant_type=refresh_token')) return res;
+  // portail captif / proxy : page HTML servie avec un code 200 à la place de la réponse attendue
+  if (res.ok) {
+    if ((res.headers.get('content-type') ?? '').includes('json')) return res;
+    throw new TypeError('Renouvellement de session impossible pour l\'instant (réponse inattendue du réseau)');
+  }
+  let code: unknown = null;
+  try { code = ((await res.clone().json()) as { error_code?: unknown } | null)?.error_code; } catch { /* pas du JSON */ }
+  if (typeof code === 'string' && REFRESH_REJECTED.has(code)) return res;
+  throw new TypeError(`Renouvellement de session impossible pour l'instant (HTTP ${res.status})`);
+}
+
 export const supabase = createClient(url || 'http://localhost', anonKey || 'missing-key', {
   auth: { persistSession: true, autoRefreshToken: true },
+  global: { fetch: resilientFetch },
 });
 
 /** Charge toutes les lignes d'une requête paginée (l'API renvoie 1 000 lignes max par appel) */

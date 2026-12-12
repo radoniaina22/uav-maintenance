@@ -140,7 +140,7 @@ export default function Layout() {
               <div className="user-name" title={session.user.email}>{displayName}</div>
               <div className="user-role">{LABELS.role[profile?.role ?? 'pilote']}</div>
             </div>
-            <button className="icon-btn" type="button" onClick={() => supabase.auth.signOut()} title="Se déconnecter" aria-label="Se déconnecter">
+            <button className="icon-btn" type="button" onClick={() => supabase.auth.signOut({ scope: 'local' })} title="Se déconnecter" aria-label="Se déconnecter">
               <Icon name="logout" size={17} />
             </button>
           </div>

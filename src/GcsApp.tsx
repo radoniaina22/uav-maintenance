@@ -1,12 +1,12 @@
 // Application Windows GCS : uniquement le cockpit (Pilotage) et les pages utiles juste après un vol
 // (fiche du vol, CRM à signer, OT créé depuis un constat), ouvertes dans des fenêtres secondaires.
 // Le reste du site s'ouvre dans le navigateur. Les pilotes se succèdent au sol avec un code PIN (lib/gcs.ts).
-import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import type { Session } from '@supabase/supabase-js';
 import { isConfigured, supabase } from './lib/supabase';
 import { AppProvider, useApp } from './lib/app';
-import { GcsUiContext, initials, isGcsChild, logoutAndForget, rememberAccount, syncTokens, useGcsAccounts } from './lib/gcs';
+import { GcsUiContext, initials, isGcsChild, isLoggingOut, isSessionRejected, logoutAndForget, rememberAccount, syncTokens, useGcsAccounts } from './lib/gcs';
 import type { GcsUi } from './lib/gcs';
 import { gcsBridge } from './lib/tlog/source';
 import { pageTitle } from './lib/nav';
@@ -27,26 +27,71 @@ const SKIP_KEY = 'uav.gcs.noRemember';
 const skipped = (id: string) => { try { return (sessionStorage.getItem(SKIP_KEY) ?? '').split(',').includes(id); } catch { return false; } };
 const skip = (id: string) => { try { sessionStorage.setItem(SKIP_KEY, `${sessionStorage.getItem(SKIP_KEY) ?? ''},${id}`); } catch { /* stockage indisponible */ } };
 
+/** session perdue sans déconnexion demandée : reconnexion automatique avec les derniers jetons */
+export interface LostSession {
+  session: Session;
+  /** le serveur a refusé ces jetons : seule une reconnexion (code PIN ou mot de passe) peut la rétablir */
+  rejected: boolean;
+}
+const RETRY_MS = 20_000;
+
 export default function GcsApp() {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [passwordLogin, setPasswordLogin] = useState(false);
+  const [lost, setLost] = useState<LostSession | null>(null);
+  const lastSession = useRef<Session | null>(null);
   const accounts = useGcsAccounts();
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => setSession(data.session));
+    supabase.auth.getSession().then(({ data }) => { setSession(data.session); lastSession.current = data.session; });
     const { data: sub } = supabase.auth.onAuthStateChange((event, s) => {
       setSession(s);
+      if (s) {
+        lastSession.current = s;
+        setLost(null);
+      } else if (event === 'SIGNED_OUT' && lastSession.current && !isLoggingOut()) {
+        // fin de session non demandée (renouvellement refusé, réseau, autre fenêtre) : le cockpit reste affiché,
+        // le suivi du vol continue et la session est rétablie dès que possible
+        const prev = lastSession.current;
+        setLost((l) => l ?? { session: prev, rejected: false });
+      } else {
+        lastSession.current = null;
+        setLost(null);
+        setPasswordLogin(false);
+      }
       // rotation des jetons : le poste garde le dernier, sinon le prochain retour à ce compte échouerait
       if (s && (event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN')) void syncTokens(s);
-      if (!s) setPasswordLogin(false);
       void accounts.reload();
     });
     return () => sub.subscription.unsubscribe();
   }, [accounts.reload]);
 
+  // reconnexion automatique : derniers jetons connus, toutes les 20 s et au retour du réseau
+  useEffect(() => {
+    if (!lost || lost.rejected) return;
+    const { access_token, refresh_token } = lost.session;
+    let busy = false, alive = true;
+    const attempt = async () => {
+      if (busy || !alive) return;
+      busy = true;
+      try {
+        const { error } = await supabase.auth.setSession({ access_token, refresh_token });
+        if (error && alive && isSessionRejected(error)) setLost((l) => (l ? { ...l, rejected: true } : l));
+      } catch { /* réseau : nouvel essai plus tard */ } finally {
+        busy = false;
+      }
+    };
+    void attempt();
+    const t = window.setInterval(() => void attempt(), RETRY_MS);
+    window.addEventListener('online', attempt);
+    return () => { alive = false; window.clearInterval(t); window.removeEventListener('online', attempt); };
+  }, [lost?.session, lost?.rejected]); // eslint-disable-line react-hooks/exhaustive-deps
+
   if (!isConfigured) return <div className="center-screen"><div className="card narrow"><h1>Configuration manquante</h1></div></div>;
   if (session === undefined || accounts.list === null) return <div className="gx-screen">Chargement…</div>;
-  if (!session) {
+  // session perdue en cours d'utilisation : on garde le cockpit (vol en cours, bilan non enregistré)
+  const shown = session ?? lost?.session ?? null;
+  if (!shown) {
     // démarrage sans session : les pilotes mémorisés sur ce poste, sinon la connexion habituelle
     if (accounts.list.length && !passwordLogin) {
       return <AccountPicker accounts={accounts.list} onOtherAccount={() => setPasswordLogin(true)} />;
@@ -62,13 +107,15 @@ export default function GcsApp() {
   }
 
   return (
-    <AppProvider session={session}>
-      <GcsShell accounts={accounts.list} reloadAccounts={accounts.reload} />
+    <AppProvider session={shown}>
+      <GcsShell accounts={accounts.list} reloadAccounts={accounts.reload} lost={session ? null : lost} />
     </AppProvider>
   );
 }
 
-function GcsShell({ accounts, reloadAccounts }: { accounts: GcsUi['accounts']; reloadAccounts: () => Promise<void> }) {
+function GcsShell({ accounts, reloadAccounts, lost }: {
+  accounts: GcsUi['accounts']; reloadAccounts: () => Promise<void>; lost: LostSession | null;
+}) {
   const { session, pilot, myPort } = useApp();
   const userId = session.user.id;
   const name = pilot?.full_name?.trim() || (session.user.user_metadata as { full_name?: string } | null)?.full_name || session.user.email || 'Pilote';
@@ -79,18 +126,18 @@ function GcsShell({ accounts, reloadAccounts }: { accounts: GcsUi['accounts']; r
 
   // nom, fiche pilote et drone port à jour sur le poste
   useEffect(() => {
-    if (current) void syncTokens(session, { name, pilotId: pilot?.id ?? null, portName: myPort?.name ?? null }).then(reloadAccounts);
+    if (current && !lost) void syncTokens(session, { name, pilotId: pilot?.id ?? null, portName: myPort?.name ?? null }).then(reloadAccounts);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userId, current?.userId, name, pilot?.id, myPort?.name]);
+  }, [userId, current?.userId, name, pilot?.id, myPort?.name, !lost]);
 
   // compte changé (code PIN ou mot de passe) : la fenêtre de choix du pilote a fait son travail
   useEffect(() => { setPicker(null); }, [userId]);
 
   // première connexion de ce compte sur le poste : proposer de le mémoriser avec un code PIN
   useEffect(() => {
-    if (child || current || skipped(userId) || !gcsBridge()?.accountSave) return;
+    if (child || current || lost || skipped(userId) || !gcsBridge()?.accountSave) return;
     setPin('offer');
-  }, [child, current, userId]);
+  }, [child, current, userId, !!lost]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const ui = useMemo<GcsUi>(() => ({
     accounts,
@@ -122,8 +169,9 @@ function GcsShell({ accounts, reloadAccounts }: { accounts: GcsUi['accounts']; r
           </Routes>
         </Suspense>
       </ErrorBoundary>
+      {lost && <LostBanner lost={lost} name={name} onReconnect={() => setPicker({})} />}
       {picker && (
-        <AccountPicker modal accounts={accounts} currentUserId={userId} target={picker.target} warn={picker.warn}
+        <AccountPicker modal accounts={accounts} currentUserId={lost ? null : userId} target={picker.target} warn={picker.warn}
           onCancel={() => setPicker(null)} onDone={() => setPicker(null)} />
       )}
       {pin && (
@@ -131,6 +179,23 @@ function GcsShell({ accounts, reloadAccounts }: { accounts: GcsUi['accounts']; r
           onSkip={() => { if (pin === 'offer') skip(userId); setPin(null); }} />
       )}
     </GcsUiContext.Provider>
+  );
+}
+
+/**
+ * Session perdue sans déconnexion demandée : bandeau au-dessus du cockpit, qui reste affiché et continue le suivi.
+ * Reconnexion automatique tant que le serveur n'a pas refusé les jetons ; sinon code PIN ou mot de passe.
+ */
+function LostBanner({ lost, name, onReconnect }: { lost: LostSession; name: string; onReconnect: () => void }) {
+  return (
+    <div className={`gx-lost${lost.rejected ? ' is-danger' : ''}`} role="alert">
+      <span>
+        {lost.rejected
+          ? <>▲ Session de <b>{name}</b> expirée : reconnectez-vous. Le suivi du vol continue ; rien n'est enregistré ni partagé en attendant.</>
+          : <>▲ Connexion au serveur perdue : reconnexion automatique… Le suivi du vol continue ; attendez la reconnexion pour enregistrer le vol (position non partagée en attendant).</>}
+      </span>
+      <button type="button" className={`gx-btn${lost.rejected ? ' is-warn' : ' is-ghost'}`} onClick={onReconnect}>Se reconnecter</button>
+    </div>
   );
 }
 

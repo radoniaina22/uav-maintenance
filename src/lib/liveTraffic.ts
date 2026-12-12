@@ -32,9 +32,17 @@ export function useLiveFlights(portId: string): Record<string, LiveFlight> {
     let alive = true;
     const keep = (f: LiveFlight) => setFlights((s) => ({ ...s, [f.user_id]: f }));
     const drop = (id: string | undefined) => { if (id) setFlights((s) => { const n = { ...s }; delete n[id]; return n; }); };
-    let q = supabase.from('live_flights').select('*').gt('updated_at', new Date(Date.now() - STALE_MS).toISOString());
-    if (portId) q = q.eq('drone_port_id', portId);
-    void q.then(({ data }) => { if (alive) setFlights(Object.fromEntries(((data ?? []) as LiveFlight[]).map((f) => [f.user_id, f]))); });
+    // relecture complète au départ puis toutes les 20 s : le temps réel peut décrocher sur un réseau instable
+    // (canal fermé, événements perdus) ; sans elle, un vol apparu pendant la coupure restait invisible
+    const load = () => {
+      let q = supabase.from('live_flights').select('*').gt('updated_at', new Date(Date.now() - STALE_MS).toISOString());
+      if (portId) q = q.eq('drone_port_id', portId);
+      void q.then(({ data, error }) => {
+        if (alive && !error) setFlights(Object.fromEntries(((data ?? []) as LiveFlight[]).map((f) => [f.user_id, f])));
+      });
+    };
+    load();
+    const poll = window.setInterval(load, 20_000);
     const filter = portId ? { filter: `drone_port_id=eq.${portId}` } : {};
     const onRow = (p: RealtimePostgresChangesPayload<LiveFlight>) => { if (p.new && 'user_id' in p.new) keep(p.new as LiveFlight); };
     const ch = supabase.channel(`live-flights-${portId || 'all'}-${Math.random().toString(36).slice(2, 8)}`)
@@ -43,8 +51,9 @@ export function useLiveFlights(portId: string): Record<string, LiveFlight> {
       // suppressions : non filtrables par colonne, seule la clé (user_id) est transmise
       .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'live_flights' },
         (p: RealtimePostgresChangesPayload<LiveFlight>) => drop((p.old as Partial<LiveFlight>)?.user_id))
-      .subscribe();
-    return () => { alive = false; void supabase.removeChannel(ch); };
+      // (ré)abonnement réussi : relecture immédiate pour rattraper ce qui a changé pendant la coupure
+      .subscribe((status) => { if (status === 'SUBSCRIBED') load(); });
+    return () => { alive = false; window.clearInterval(poll); void supabase.removeChannel(ch); };
   }, [portId]);
 
   return flights;

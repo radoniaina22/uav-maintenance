@@ -96,7 +96,7 @@ export function AppProvider({ session, children }: { session: Session; children:
 
   if (error) {
     return <div className="center-screen"><div className="card narrow"><div className="alert alert-danger">{error}</div>
-      <button className="btn" onClick={() => supabase.auth.signOut()}>Se déconnecter</button></div></div>;
+      <button className="btn" onClick={() => supabase.auth.signOut({ scope: 'local' })}>Se déconnecter</button></div></div>;
   }
   if (!state) return <div className="center-screen muted">Chargement du profil…</div>;
 
@@ -122,7 +122,7 @@ export function AppProvider({ session, children }: { session: Session; children:
           <p className="muted small">Dès la validation, cliquez sur « Vérifier » : vous accéderez aux vols, au carnet de vol et aux données de votre drone port.</p>
           <div className="actions">
             <button className="btn btn-primary" onClick={load}>↺ Vérifier</button>
-            <button className="btn btn-ghost" onClick={() => supabase.auth.signOut()}>Se déconnecter</button>
+            <button className="btn btn-ghost" onClick={() => supabase.auth.signOut({ scope: 'local' })}>Se déconnecter</button>
           </div>
         </div>
       </div>

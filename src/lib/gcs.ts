@@ -84,14 +84,27 @@ export async function passwordSignIn(email: string, password: string): Promise<s
     : /not confirmed/i.test(error.message) ? 'Email non confirmé : cliquez sur le lien reçu par email.' : error.message;
 }
 
-/** déconnexion complète : le compte est aussi retiré de ce poste */
+let loggingOut = false;
+/** vrai pendant une déconnexion demandée par le pilote (sinon une fin de session est une perte, rattrapée par GcsApp) */
+export const isLoggingOut = () => loggingOut;
+
+/**
+ * Déconnexion complète : le compte est aussi retiré de ce poste. Portée locale : la déconnexion par défaut
+ * (globale) fermerait aussi les sessions du même compte sur l'autre portable ou le téléphone, en plein vol.
+ */
 export async function logoutAndForget() {
   const { data } = await supabase.auth.getSession();
   const id = data.session?.user.id;
   await leaveAccount();
   if (id) { try { await gcsBridge()?.accountForget?.(id); } catch { /* déjà retiré */ } }
-  await supabase.auth.signOut();
+  loggingOut = true;
+  try { await supabase.auth.signOut({ scope: 'local' }); } finally { loggingOut = false; }
 }
+
+/** refus définitif du serveur d'authentification : inutile de réessayer avec ces jetons */
+export const isSessionRejected = (e: { code?: string; status?: number; name?: string } | null) =>
+  !!e && (e.name === 'AuthSessionMissingError'
+    || ['refresh_token_not_found', 'refresh_token_already_used', 'session_not_found', 'session_expired', 'user_not_found', 'user_banned'].includes(e.code ?? ''));
 
 export const initials = (name: string) =>
   name.split(/[\s.@_-]+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join('') || '?';
