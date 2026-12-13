@@ -6,6 +6,7 @@ import { useData } from '../lib/useData';
 import type { Drone, QrfCause } from '../lib/types';
 import { PHASE_LABELS, findDropPoint } from '../lib/tlog/flight';
 import { legWinds, measuredWind, planEstimate, tlogKey, useSaveQueue } from '../lib/gcsFlights';
+import { CHECK_EVENT, lastResult, openCheckWindow } from '../lib/flightCheck';
 import { STALE_MS, useGpsShare, useLiveFlights } from '../lib/liveTraffic';
 import { toLocalKm, trafficItems, trafficSpeech, worstTraffic } from '../lib/cockpitTraffic';
 import type { OwnState } from '../lib/cockpitTraffic';
@@ -14,11 +15,11 @@ import type { Site, WindNow } from '../components/cockpit/TrafficWeather';
 import type { GpsLive } from '../lib/liveTraffic';
 import { PreflightList, checksLevel, preflightChecks } from '../components/cockpit/Preflight';
 import { FlightTracker } from '../lib/tlog/flight';
-import type { FlightEvent, FlightSummary, PhaseId } from '../lib/tlog/flight';
+import type { FlightEvent, FlightSnapshot, FlightSummary, PhaseId } from '../lib/tlog/flight';
 import { ReplaySource, gcsBridge, startLive } from '../lib/tlog/source';
 import type { GcsUpdate, PacketSink } from '../lib/tlog/source';
-import { flightWarnings, mgTime, toFlightFields } from '../lib/tlog/flightFields';
-import { DEVIATION_DANGER_PCT, DEVIATION_WARN_PCT, LANDING_V_WARN_MARGIN, MARGIN_WARN_PCT, compareFlight, estimateDuringLoss } from '../lib/tlog/compare';
+import { flightWarnings, isGroundCycle, mgTime, toFlightFields } from '../lib/tlog/flightFields';
+import { DEVIATION_DANGER_PCT, DEVIATION_WARN_PCT, LANDING_V_WARN_MARGIN, MARGIN_WARN_PCT, compareFlight, estimateDuringLoss, estimateTakeoff } from '../lib/tlog/compare';
 import type { Comparison } from '../lib/tlog/compare';
 import { WindpathEngine, missionSignature } from '../lib/windpathEngine';
 import type { WindpathEstimate } from '../lib/windpathEngine';
@@ -42,6 +43,10 @@ import type { MissionItem } from '../lib/tlog/mavlink';
 import { useGcsUi } from '../lib/gcs';
 import { AccountMenu } from '../components/gcs/GcsAccounts';
 import { LastPosition } from '../components/cockpit/LastPosition';
+import { TrainingPanel } from '../components/cockpit/TrainingPanel';
+import { FaultInjector } from '../lib/tlog/training';
+import { noReturn } from '../lib/tlog/noReturn';
+import { NoReturnBlock } from '../components/cockpit/NoReturnBlock';
 import { gcsLog } from '../lib/gcsLog';
 import { cachedLoad, useOfflineSince } from '../lib/offlineCache';
 import { mergeTraffic, useLanBroadcast, useLanTraffic } from '../lib/lanTraffic';
@@ -82,6 +87,11 @@ function readDroneMap(): Record<string, string> {
  * Home du drone pour l'instrument HOME : ArduPlane le fixe à l'armement, donc la position à l'armement du vol
  * (sauf si le suivi a commencé drone déjà armé : position prise en vol), sinon le point 0 de la mission lue.
  */
+const FLIGHT_SNAPSHOT = 'uav.gcs.flight';
+function readFlightSnapshot(): FlightSnapshot | null {
+  try { return JSON.parse(localStorage.getItem(FLIGHT_SNAPSHOT) ?? 'null') as FlightSnapshot | null; } catch { return null; }
+}
+
 function homeOf(flight: FlightSummary | null, mission: MissionItem[] | null): { lat: number; lon: number } | null {
   if (flight?.home && !flight.startedInFlight) return flight.home;
   const h = mission?.find((m) => m.seq === 0 && (m.lat || m.lon));
@@ -155,6 +165,9 @@ export default function Pilotage() {
   const events = useRef<FlightEvent[]>([]);
   const files = useRef<string[]>([]);
   const replay = useRef<ReplaySource | null>(null);
+  /** mode entraînement : pannes injectées dans les paquets du rejeu (null en direct) */
+  const injector = useRef<FaultInjector | null>(null);
+  const [showTraining, setShowTraining] = useState(false);
   const engine = useRef<WindpathEngine | null>(null);
   const [, setTick] = useState(0);
   const [status, setStatus] = useState<{ state: string; message: string } | null>(null);
@@ -194,6 +207,8 @@ export default function Pilotage() {
     setLinkError(null);
     setSessionChoice('');
     prepFor.current = '';
+    injector.current = null;
+    setShowTraining(false);
     feed.current = new InstrumentFeed();
     health.current = new HealthMonitor();
     tracker.current = new FlightTracker({
@@ -203,11 +218,16 @@ export default function Pilotage() {
         if (events.current.length > 300) events.current.splice(0, events.current.length - 300);
       },
     });
+    // suivi en direct : vol en cours gardé sur ce poste, repris si le suivi recommence drone déjà armé
+    if (modeRef.current === 'direct') tracker.current.offerResume(readFlightSnapshot());
   }, []);
 
   const sink = useMemo<PacketSink>(() => ({
     file: (name) => { files.current.push(name); },
-    packet: (p) => {
+    packet: (raw) => {
+      // entraînement : paquet modifié (panne simulée) ou supprimé (perte de liaison simulée)
+      const p = injector.current ? injector.current.apply(raw) : raw;
+      if (!p) return;
       const tr = tracker.current;
       tr.push(p);
       feed.current.push(p, tr.sysid);
@@ -242,6 +262,7 @@ export default function Pilotage() {
     if (!list?.length) return;
     replay.current?.stop();
     reset();
+    injector.current = new FaultInjector();
     const r = new ReplaySource(Array.from(list), sink, refresh);
     r.speed = replay.current?.speed ?? 30;
     replay.current = r;
@@ -263,13 +284,16 @@ export default function Pilotage() {
 
   const t = tracker.current;
   const live = t.current();
-  const lastFlight: FlightSummary | null = t.flights[t.flights.length - 1] ?? null;
+  // un armement au sol (sans vol) ne remplace pas le bilan du dernier vol
+  const lastFlight: FlightSummary | null = [...t.flights].reverse().find((x) => !isGroundCycle(x)) ?? null;
   const r = replay.current;
   const wallNow = mode === 'rejeu' ? (r?.simTime ?? t.wallTime()) : Date.now();
 
   // mode essai : simulateur détecté (ou choisi) → rien n'est écrit en base (vol, association, position partagée)
   const autoTest = t.simulated || t.boardMissing;
-  const testMode = testOverride ?? autoTest;
+  // entraînement : dès qu'une panne a été simulée, le rejeu ne peut plus rien enregistrer
+  const training = mode === 'rejeu' && !!injector.current?.used;
+  const testMode = training || (testOverride ?? autoTest);
 
   // association drone ↔ autopilote : en base (carte de vol, sinon sysid), sinon choix mémorisé sur ce poste, sinon nom
   const keyUid = t.boardUid ? `uid:${t.boardUid}` : null;
@@ -278,7 +302,7 @@ export default function Pilotage() {
   const bySysid = !testMode && t.sysid !== null && !t.boardUid ? drones.data?.find((d) => d.mavlink_sysid === t.sysid) ?? null : null;
   const guessed = useMemo(() => {
     if (t.sysid === null || !drones.data || testMode) return null;
-    const re = new RegExp(`^MAL${t.sysid}(\D|$)`, 'i');
+    const re = new RegExp(`^MAL${t.sysid}(\\D|$)`, 'i');
     return drones.data.find((d) => re.test(d.code))?.id ?? null;
   }, [t.sysid, drones.data, testMode]);
   const localChoice = (keyUid && droneMap[keyUid]) || (keySys && droneMap[keySys]) || '';
@@ -407,7 +431,9 @@ export default function Pilotage() {
   const landed = (!!flight?.disarmedAt || endUnknown) && !live;
   const flying = !!live && flight?.takeoffAt != null && !flight.disarmedAt;
   const hasTelemetry = t.sysid !== null;
-  const linkAge = mode === 'direct' && t.lastPacketAt != null ? (Date.now() - t.lastPacketAt) / 1000 : null;
+  /** horloge des paquets : l'heure du PC en direct, l'heure simulée en rejeu (perte de liaison simulée à l'entraînement) */
+  const clockNow = mode === 'rejeu' ? r?.simTime ?? null : Date.now();
+  const linkAge = clockNow != null && t.lastPacketAt != null ? (clockNow - t.lastPacketAt) / 1000 : null;
   const linkLost = linkAge != null && linkAge > LINK_LOST_S;
   const level: CkLevel | null = cmp ? cmp.level : null;
   const stepState = (id: PhaseId | 'largage') => {
@@ -527,6 +553,13 @@ export default function Pilotage() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [est, cmp?.currentRow, cruising, flight?.series.length]);
+  // ---- point de non-retour : croisière aller, demi-tour direct vers le home avec le vent et le courant mesurés ----
+  const home = homeOf(flight, mission ?? null);
+  const pnr = useMemo(() => (flying && !linkLost && est && cmp && flight && home && t.pos
+    ? noReturn({ est, cmp, flight, home, pos: t.pos, wind: windNow.measured ? { ms: windNow.measured.ms, dir: windNow.measured.dir } : null })
+    : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [flying, linkLost, est, cmp, flight?.series.length, home?.lat, home?.lon, windNow.measured?.ms]);
   const twLevel: CkLevel | null = [trafficLevel, windNow.check?.level ?? null].includes('danger') ? 'danger'
     : [trafficLevel, windNow.check?.level ?? null].includes('warn') ? 'warn' : null;
 
@@ -555,6 +588,13 @@ export default function Pilotage() {
           : `${head} : tension mini d'atterrissage projetée ${fr1(cmp.projectedLandingMinV)} volts, proche du seuil de sécurité de ${FAILSAFE_V} volts.` });
       }
     }
+  }
+  if (flying && pnr?.alert && pnr.level !== 'ok') {
+    const head = pnr.level === 'danger' ? 'Alerte' : 'Attention';
+    const min = pnr.pnrInS != null ? Math.max(1, Math.round(pnr.pnrInS / 60)) : null;
+    spokenAlerts.push({ kind: 'pnr', level: pnr.level, text: pnr.passed
+      ? `${head} : point de non-retour dépassé. Demi-tour maintenant : marge ${Math.round(pnr.now.marginPct)} pour cent après réserve.`
+      : `${head} : point de non-retour dans ${min} minute${min !== 1 ? 's' : ''}. Décider maintenant de continuer ou de faire demi-tour.` });
   }
   if (live && linkLost) spokenAlerts.push({ kind: 'liaison', level: 'danger', text: 'Alerte : liaison télémétrie perdue.' });
   // trafic : annoncé dès que notre drone est armé (un autre drone peut arriver au drone port avant le décollage)
@@ -613,8 +653,8 @@ export default function Pilotage() {
   // perte de liaison en vol : chiffres figés à la dernière donnée (grisés) + estimation d'après le plan
   const frozenNow = flying && linkLost && t.lastPacketAt != null;
   const lossEst = frozenNow && est && cmp && flight?.takeoffAt != null
-    ? estimateDuringLoss(est, cmp, t.lastPacketAt!, flight.takeoffAt, Date.now()) : null;
-  const frozenLabel = frozenNow ? `figé depuis ${chrono(Date.now() - t.lastPacketAt!)}` : null;
+    ? estimateDuringLoss(est, cmp, t.lastPacketAt!, flight.takeoffAt, clockNow ?? Date.now()) : null;
+  const frozenLabel = frozenNow ? `figé depuis ${chrono((clockNow ?? Date.now()) - t.lastPacketAt!)}` : null;
 
   // ---- contrôle avant vol (au sol, carte Préparation) ----
   const appliedPack = refs.data && applied?.packId ? refs.data.packs.find((p) => p.id === applied.packId) ?? null : null;
@@ -644,6 +684,14 @@ export default function Pilotage() {
 
   // ---- vols en attente d'envoi (hors ligne) ----
   const queue = useSaveQueue();
+  // rappel de la vérification des vols du poste (faite dans sa propre fenêtre, jamais dans le cockpit)
+  const [checkResult, setCheckResult] = useState(() => lastResult());
+  useEffect(() => {
+    const sync = () => setCheckResult(lastResult());
+    window.addEventListener('storage', sync);
+    window.addEventListener(CHECK_EVENT, sync);
+    return () => { window.removeEventListener('storage', sync); window.removeEventListener(CHECK_EVENT, sync); };
+  }, []);
 
   // ---- mise à jour de l'application Windows ----
   const [update, setUpdate] = useState<GcsUpdate | null>(null);
@@ -708,6 +756,17 @@ export default function Pilotage() {
     window.addEventListener('online', on);
     return () => window.removeEventListener('online', on);
   }, [drones.reload, refs.reload, healthHistory.reload]);
+
+  // ---- vol en cours gardé sur ce poste (toutes les 5 s) : repris après un redémarrage de l'application en vol ----
+  useEffect(() => {
+    if (mode !== 'direct') return;
+    const snap = t.snapshot();
+    try {
+      if (snap) localStorage.setItem(FLIGHT_SNAPSHOT, JSON.stringify(snap));
+      else if (!live && t.armed === false) localStorage.removeItem(FLIGHT_SNAPSHOT);
+    } catch { /* stockage plein */ }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, Math.floor(Date.now() / 5000)]);
 
   // ---- anti-veille : écran et portable restent allumés tant que la télémétrie arrive ou qu'un vol est en cours ----
   const telemetryRecent = t.lastPacketAt != null && Date.now() - t.lastPacketAt < 120_000;
@@ -821,11 +880,12 @@ export default function Pilotage() {
           </div>
         </div>
         <div className="ck-annun">
-          {testMode && <span className="ck-ann is-test" title={autoTest ? (t.simulated ? 'Simulateur détecté (SITL)' : 'Carte de vol inconnue : simulateur probable') : 'Mode essai choisi'}>ESSAI · RIEN N'EST ENREGISTRÉ</span>}
+          {training && <span className="ck-ann is-training" title="Rejeu avec pannes simulées : rien n'est enregistré ni partagé">ENTRAÎNEMENT · PANNES SIMULÉES</span>}
+          {testMode && !training && <span className="ck-ann is-test" title={autoTest ? (t.simulated ? 'Simulateur détecté (SITL)' : 'Carte de vol inconnue : simulateur probable') : 'Mode essai choisi'}>ESSAI · RIEN N'EST ENREGISTRÉ</span>}
           <span className={`ck-ann${t.armed ? ' is-on' : ''}`}>{t.armed === null ? 'NO DATA' : t.armed ? 'ARMÉ' : 'DÉSARMÉ'}</span>
           <span className="ck-ann is-mode">{t.mode ?? '—'}</span>
           <span className={`ck-ann${linkLost ? ' is-danger' : hasTelemetry ? ' is-ok' : ''}`}>
-            {mode === 'rejeu' ? `REJEU${r ? (r.speed === Infinity ? ' MAX' : ` ×${r.speed}`) : ''}` : linkLost ? `LIAISON ${Math.round(linkAge!)} s` : hasTelemetry ? 'LIAISON' : 'ATTENTE'}
+            {mode === 'rejeu' ? `REJEU${r ? (r.speed === Infinity ? ' MAX' : ` ×${r.speed}`) : ''}${linkLost ? ` · LIAISON ${Math.round(linkAge!)} s` : ''}` : linkLost ? `LIAISON ${Math.round(linkAge!)} s` : hasTelemetry ? 'LIAISON' : 'ATTENTE'}
           </span>
         </div>
         <ol className="ck-phases">
@@ -942,7 +1002,10 @@ export default function Pilotage() {
               right={<ChartLegend items={[{ label: 'Estimation', color: CK.est, dash: 'dashed' }, { label: 'Réel', color: CK.real }, { label: 'Projection', color: CK.real, dash: 'dotted' }]} />}>
               {cmp ? (
                 <CockpitChart xMax={cmp.totalKm} now={flying ? cmp.progressKm : null} yMin={0} yFormat={(v) => `${num(v)} mAh`}
-                  markers={dropRow ? [{ x: dropRow.km, label: 'largage', color: CK.drop }] : []}
+                  markers={[
+                    ...(dropRow ? [{ x: dropRow.km, label: 'largage', color: CK.drop }] : []),
+                    ...(pnr && pnr.pnrKm != null && !pnr.beyondTurn ? [{ x: pnr.pnrKm, label: 'non-retour', color: pnr.level === 'danger' ? CK.danger : CK.warn }] : []),
+                  ]}
                   refLines={est ? [{ y: est.totalMah, label: `Total prévu ${num(est.totalMah)} mAh`, color: CK.est, badge: true }] : []}
                   bands={est && reserveMah ? [{ from: est.totalMah, to: est.totalMah + reserveMah, label: `Réserve prévue ${Math.round(est.reserveFraction * 100)} % · ${num(reserveMah)} mAh`, color: CK.warn }] : []}
                   series={[
@@ -1024,6 +1087,7 @@ export default function Pilotage() {
                     <span className={`ck-eta-delay${cmp?.delayS != null && Math.abs(cmp.delayS) > 300 ? ' is-warn' : ''}`}>{flight?.takeoffAt ? delayText(cmp?.delayS ?? null) : 'AU SOL'}</span>
                   </div>
                 </div>
+                {pnr && <NoReturnBlock pnr={pnr} />}
                 {next && (
                   <div className="ck-next">
                     <span className="ck-next-label">Prochain point</span>
@@ -1066,9 +1130,14 @@ export default function Pilotage() {
         </main>
       )}
 
+      {showTraining && injector.current && (
+        <TrainingPanel injector={injector.current} now={r?.simTime ?? null} time={(x) => hms(x + (t.clockOffsetMs ?? 0))}
+          onChange={(e) => { if (e) events.current.push(e); refresh(); }} onClose={() => setShowTraining(false)} />
+      )}
+
       {/* perte de liaison en vol : dernière position connue (tous les onglets), pour l'équipe de récupération */}
       {frozenNow && t.pos && (
-        <LastPosition drone={drone?.code ?? 'drone'} lostS={(Date.now() - t.lastPacketAt!) / 1000}
+        <LastPosition drone={drone?.code ?? 'drone'} lostS={((clockNow ?? Date.now()) - t.lastPacketAt!) / 1000}
           last={{ lat: t.pos.lat, lon: t.pos.lon, relAlt: t.relAlt, heading: t.heading, speed: t.groundspeed, phase: PHASE_LABELS[phase], at: t.lastPacketAt! }}
           estimated={lossEst ? { lat: lossEst.lat, lon: lossEst.lon, nextName: lossEst.nextName } : null} />
       )}
@@ -1102,13 +1171,20 @@ Dossier des tlogs (secours) : ${logDir}` : ''}`}>{status?.message ?? 'Démarrage
                   {SPEEDS.map((s) => <option key={s} value={String(s)}>{s === Infinity ? 'Max' : `× ${s}`}</option>)}
                 </select>
               )}
+              {r && injector.current && (
+                <button type="button" className={`ck-btn is-training`} aria-pressed={showTraining} onClick={() => setShowTraining(!showTraining)}
+                  title="Mode entraînement : simuler des pannes pendant le rejeu (chute de tension, surconsommation, vent fort, perte de liaison)">
+                  Entraînement{Object.keys(injector.current.active).length ? ` · ${Object.keys(injector.current.active).length}` : ''}
+                </button>
+              )}
             </>
           )}
         </div>
-        {(cmp?.reasons.length || otherError || estimate.status === 'erreur' || t.missionStale || queue.errors.length || linkError || gps.error || twLevel) ? (
+        {(cmp?.reasons.length || pnr?.alert || otherError || estimate.status === 'erreur' || t.missionStale || queue.errors.length || linkError || gps.error || twLevel) ? (
           <ul className="ck-ticker is-alerts" role="alert">
             {t.missionStale && <li className="is-warn">▲ Nouveau plan écrit dans le drone : cliquez « Read » dans Mission Planner (onglet Plan) pour que l'application le lise</li>}
             {cmp?.reasons.map((x, i) => <li key={`${x.level}-${i}`} className={`is-${x.level}`}>{x.level === 'danger' ? '■' : '▲'} {x.text}</li>)}
+            {pnr?.alert && <li className={`is-${pnr.level}`}>{pnr.level === 'danger' ? '■' : '▲'} {pnr.alert}</li>}
             {estimate.status === 'erreur' && <li className="is-warn">▲ {estLine} <button type="button" className="ck-btn" onClick={() => setEstimate({ status: 'idle' })}>Relancer</button></li>}
             {otherError && <li className="is-warn">▲ {otherError}</li>}
             {queue.errors.map((e) => <li key={e} className="is-warn">▲ Envoi refusé : {e}</li>)}
@@ -1135,6 +1211,12 @@ Dossier des tlogs (secours) : ${logDir}` : ''}`}>{status?.message ?? 'Démarrage
               {queue.jobs.length} vol{queue.jobs.length > 1 ? 's' : ''} en attente d'envoi
             </span>
           )}
+          {checkResult && checkResult.pending > 0 && !flying && (
+            <button type="button" className="ck-btn ck-queue" onClick={openCheckWindow}
+              title={`Vérification des tlog de ce poste (${new Date(checkResult.at + 3 * 3600e3).toISOString().slice(8, 10)}/${new Date(checkResult.at + 3 * 3600e3).toISOString().slice(5, 7)} ${hm(checkResult.at)}) : ${checkResult.missing} vol(s) non enregistré(s), ${checkResult.mismatched} avec des valeurs différentes. Ouvre la fenêtre de vérification.`}>
+              {checkResult.pending} vol{checkResult.pending > 1 ? 's' : ''} à vérifier
+            </button>
+          )}
           {update?.state === 'prete' && (
             <button type="button" className="ck-btn is-accent" disabled={flying}
               onClick={() => { void bridge?.installUpdate?.(); }}
@@ -1152,7 +1234,7 @@ Dossier des tlogs (secours) : ${logDir}` : ''}`}>{status?.message ?? 'Démarrage
           )}
           {appVersion && <span className="ck-dim" title={update?.state === 'erreur' ? `Mise à jour : ${update.message}` : update?.state === 'telechargement' ? `Téléchargement de la version ${update.version}…` : "Version de l'application Windows"}>v{appVersion}{update?.state === 'telechargement' ? ' ↓' : ''}</span>}
           {hasTelemetry && (
-            <button type="button" className={`ck-btn${testMode ? ' is-test' : ''}`} aria-pressed={testMode}
+            <button type="button" className={`ck-btn${testMode ? ' is-test' : ''}`} aria-pressed={testMode} disabled={training}
               onClick={() => setTestOverride(!testMode)}
               title={testMode ? "Mode essai : aucun vol n'est enregistré, la position n'est pas partagée. Cliquez pour enregistrer normalement." : 'Passer en mode essai (simulateur, formation) : rien ne sera enregistré'}>
               {testMode ? 'Essai' : 'Mode réel'}
@@ -1181,7 +1263,8 @@ Dossier des tlogs (secours) : ${logDir}` : ''}`}>{status?.message ?? 'Démarrage
               remembered={!!gcsUi.current} blocked={switchBlocked}
               onSwitch={() => gcsUi.openSwitch({ warn: switchWarn })} onPin={gcsUi.openPin}
               onSite={() => { void bridge?.openSite?.('/'); }} onLogout={gcsUi.logout}
-              onLogs={bridge?.openLogs ? () => { void bridge.openLogs!(); } : undefined} />
+              onLogs={bridge?.openLogs ? () => { void bridge.openLogs!(); } : undefined}
+              onCheck={bridge?.tlogList ? openCheckWindow : undefined} />
           ) : (
             <button type="button" className="ck-btn" onClick={() => navigate('/')} title="Retour à l'application" aria-label="Retour à l'application">✕</button>
           )}
@@ -1470,7 +1553,7 @@ function Debrief({ f, cmp, est, drone, refs, prep, testMode, health, onEdit, onQ
   const pct = (e: number | null, r: number | null) => (e && r != null ? ((r - e) / e) * 100 : null);
   const fields: [string, string][] = [
     ['Drone', drone?.code ?? 'à choisir en haut'],
-    ['Décollage', ff.takeoff_time.slice(0, 5)],
+    ['Décollage', f.startedInFlight ? `≈ ${(est ? estimateTakeoff(est, f) : null) != null ? hm(estimateTakeoff(est!, f)) : ff.takeoff_time.slice(0, 5)} (estimé)` : ff.takeoff_time.slice(0, 5)],
     ['Largage', ff.drop_time ? `${ff.drop_time.slice(0, 5)}${f.dropEstimated ? ' (est.)' : ''}` : '—'],
     ['Atterrissage', ff.landing_time?.slice(0, 5) ?? (endUnknown ? 'non observé' : '—')],
     ['Durée', chrono(f.disarmedAt !== null ? f.disarmedAt - takeoff : null)],

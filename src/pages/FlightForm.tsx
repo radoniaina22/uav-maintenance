@@ -135,6 +135,13 @@ export default function FlightForm() {
   const [closed, setClosed] = useState(false);
   const [techReport, setTechReport] = useState(true);
   const { portFilter, ports, geo } = useApp();
+  /** heures enregistrées du vol modifié, secondes comprises (les champs « time » n'affichent que HH:MM) */
+  const origTimes = useRef<Partial<Record<'takeoff_time' | 'drop_time' | 'landing_time' | 'qrf_time', string | null>>>({});
+  /** heure inchangée à la minute près : on garde la valeur enregistrée avec ses secondes (vols de l'application GCS) */
+  const keepSeconds = <T extends string | null>(field: 'takeoff_time' | 'drop_time' | 'landing_time' | 'qrf_time', value: T): T | string => {
+    const orig = origTimes.current[field];
+    return value && orig && orig.slice(0, 5) === value.slice(0, 5) ? orig : value;
+  };
 
   const refs = useData(async () => {
     const [drones, facilities, batteries, pilots, packs] = await Promise.all([
@@ -158,6 +165,8 @@ export default function FlightForm() {
       ]);
       const flight = unwrap(f) as Flight;
       setClosed(flight.status === 'cloture');
+      // heures complètes (avec secondes, ex. vols de l'application GCS) : le champ n'affiche que HH:MM
+      origTimes.current = { takeoff_time: flight.takeoff_time, drop_time: flight.drop_time, landing_time: flight.landing_time, qrf_time: flight.qrf_time };
       const crew = crewOf(unwrap(fp) as FlightPilot[]);
       const v2 = (v: number | null) => (v == null ? '' : String(v).replace('.', ','));
       setForm({
@@ -346,13 +355,13 @@ export default function FlightForm() {
         qrf: form.qrf,
         qrf_cause: form.qrf ? form.qrf_cause : null,
         qrf_conditions: form.qrf && form.qrf_conditions.length ? form.qrf_conditions : null,
-        qrf_time: form.qrf ? toStr(form.qrf_time) : null,
+        qrf_time: form.qrf ? keepSeconds('qrf_time', toStr(form.qrf_time)) : null,
         qrf_details: form.qrf ? toStr(form.qrf_details) : null,
         retry_of_flight_id: toStr(form.retry_of_flight_id),
         flight_date: form.flight_date,
-        takeoff_time: form.takeoff_time,
-        drop_time: form.qrf ? null : toStr(form.drop_time),
-        landing_time: form.landing_time,
+        takeoff_time: keepSeconds('takeoff_time', form.takeoff_time),
+        drop_time: form.qrf ? null : keepSeconds('drop_time', toStr(form.drop_time)),
+        landing_time: keepSeconds('landing_time', form.landing_time),
         payload_kg: toNum(form.payload_kg),
         avg_wind_ms: toNum(form.avg_wind_ms),
         wind_direction_deg: toNum(form.wind_direction_deg),

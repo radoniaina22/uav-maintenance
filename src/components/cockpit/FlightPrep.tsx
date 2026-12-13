@@ -7,7 +7,8 @@ import type { BatteryStatusRow, Drone, FlightPilot, FlightType, HealthFacility, 
 import type { FlightSummary } from '../../lib/tlog/flight';
 import type { MissionItem } from '../../lib/tlog/mavlink';
 import { findDropPoint, haversineKm } from '../../lib/tlog/flight';
-import { toFlightFields } from '../../lib/tlog/flightFields';
+import { isGroundCycle, mgDate, mgTime, toFlightFields } from '../../lib/tlog/flightFields';
+import { estimateTakeoff } from '../../lib/tlog/compare';
 import { packBatteryType } from '../../lib/windpath';
 import { enqueue, flightKey, isQueued, planEstimate, rememberSaved, savedFlightId, submitJob, tlogKey, windpathRecord } from '../../lib/gcsFlights';
 import type { SaveJob } from '../../lib/gcsFlights';
@@ -230,14 +231,28 @@ export interface EndFix {
 }
 
 /** Crée le vol avec les valeurs du tlog et de la préparation, puis l'estimation et la mission WindPath */
-export async function saveTlogFlight({ drone, f, prep, refs, est, warnings, health, endFix }: {
+export async function saveTlogFlight({ drone, f, prep, refs, est, warnings, health, endFix, note }: {
   drone: Drone; f: FlightSummary; prep: Prep; refs: PrepRefs; est: WindpathEstimate | null; warnings: string[];
   health: SaveJob['health']; endFix?: EndFix | null;
+  /** ajoutée à l'observation (ex. vol rattrapé par la vérification des vols du poste) */
+  note?: string;
 }): Promise<SaveOutcome> {
+  if (isGroundCycle(f)) throw new Error("Armement au sol sans vol : rien à enregistrer.");
   const ff = toFlightFields(f);
   const missing = prepProblems(prep);
   if (missing.length) throw new Error(`À compléter avant l'enregistrement : ${missing.join(', ')}.`);
-  const notes: string[] = [];
+  const notes: string[] = note ? [note] : [];
+  // suivi commencé drone déjà armé sans vol gardé à reprendre (cas devenu rare : l'état du vol est repris après un
+  // redémarrage de l'application) : l'heure « de décollage » du tlog est le début du suivi, estimée d'après le plan
+  let realTakeoffAt = f.takeoffAt;
+  if (f.startedInFlight) {
+    const at = est ? estimateTakeoff(est, f) : null;
+    if (at !== null && f.takeoffAt !== null && at < f.takeoffAt && mgDate(at) === ff.flight_date) {
+      realTakeoffAt = at;
+      ff.takeoff_time = mgTime(at);
+      notes.push(`Décollage estimé d'après le plan WindPath (suivi commencé à ${mgTime(f.takeoffAt)}).`);
+    } else notes.push('Heure de décollage = début du suivi (à corriger).');
+  }
   if (!ff.landing_time && endFix) {
     // la tension et le compteur relevés à la coupure ne sont pas ceux de la fin du vol : remplacés par la saisie
     if (!/^\d{2}:\d{2}$/.test(endFix.landingTime)) throw new Error("Heure d'atterrissage invalide (HH:MM).");
@@ -290,8 +305,8 @@ export async function saveTlogFlight({ drone, f, prep, refs, est, warnings, heal
     label: `${drone.code} ${ff.flight_date.split('-').reverse().join('/')} ${ff.takeoff_time.slice(0, 5)}`,
     data,
     pilots: [prep.pilot1, prep.pilot2].filter(Boolean),
-    estimate: est && f.takeoffAt !== null && est.points.length ? planEstimate(est, f.takeoffAt) : null,
-    record: est ? windpathRecord(est, f) : null,
+    estimate: est && realTakeoffAt !== null && est.points.length ? planEstimate(est, realTakeoffAt) : null,
+    record: est ? windpathRecord(est, f.startedInFlight ? { ...f, takeoffAt: realTakeoffAt } : f) : null,
     health,
     queuedAt: Date.now(),
   };

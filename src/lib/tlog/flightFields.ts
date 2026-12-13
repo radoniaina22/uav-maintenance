@@ -47,6 +47,16 @@ export function toFlightFields(f: FlightSummary): TlogFlightFields {
   };
 }
 
+/**
+ * Armement sans vol : désarmé sans avoir décollé, ou « vol » de quelques secondes sans déplacement (test au sol,
+ * battement d'armement dû à des paquets reçus dans le désordre par deux liaisons). Jamais proposé à l'enregistrement :
+ * il compterait un cycle pour les batteries et les pièces montées. Cas réel : MAL2.2, 11/12/2026 14:25:23.
+ */
+export function isGroundCycle(f: FlightSummary): boolean {
+  if (f.neverAirborne || f.takeoffAt === null) return true;
+  return f.disarmedAt !== null && f.disarmedAt - f.takeoffAt < 20000 && f.distanceKm < 0.05;
+}
+
 /** Points à faire vérifier par le pilote avant d'enregistrer le vol */
 export function flightWarnings(f: FlightSummary): string[] {
   const w: string[] = [];

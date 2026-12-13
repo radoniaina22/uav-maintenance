@@ -839,3 +839,91 @@
 }
 .ck-tw-lan { margin-top: 6px; font-size: 12px; color: var(--ck-dim); }
 .ck-tw-lan.is-warn { color: var(--ck-warn); }
+
+/* point de non-retour (colonne Arrivée, croisière aller) */
+.ck-pnr {
+  display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; align-items: baseline;
+  margin-top: 8px; padding: 5px 12px 6px; border-radius: 8px; border: 1px solid var(--ck-border-2); border-left-width: 3px;
+  font-size: 13px; line-height: 1.25;
+}
+.ck-pnr.is-ok { border-left-color: var(--ck-ok); }
+.ck-pnr.is-warn { border-left-color: var(--ck-warn); background: rgba(245, 166, 35, 0.08); }
+.ck-pnr.is-danger { border-left-color: var(--ck-danger); background: rgba(255, 77, 79, 0.12); }
+.ck-pnr-label { color: var(--ck-dim); font-size: 12px; font-weight: 600; }
+.ck-pnr-main { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ck-pnr.is-warn .ck-pnr-main { color: var(--ck-warn); }
+.ck-pnr.is-danger .ck-pnr-main { color: #fff; }
+.ck-pnr-sub { grid-column: 1 / -1; color: var(--ck-soft); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 1500px), (max-height: 900px) {
+  .ck-pnr { margin-top: 6px; padding: 4px 10px 5px; font-size: 12px; }
+  .ck-pnr-main { font-size: 16px; }
+}
+
+/* mode entraînement : pannes simulées pendant un rejeu */
+.ck-ann.is-training { color: #1b1300; background: #c9a0ff; border-color: #c9a0ff; font-weight: 700; }
+.ck-ann.is-training::before { display: none; }
+.ck-btn.is-danger { color: #fff; background: rgba(255, 77, 79, 0.85); border-color: var(--ck-danger); }
+.ck-btn.is-danger:hover { background: var(--ck-danger); }
+.ck-btn.is-training { color: #c9a0ff; border-color: rgba(201, 160, 255, 0.6); }
+.ck-training {
+  position: fixed; left: 16px; bottom: 56px; z-index: 61; width: min(620px, calc(100vw - 32px));
+  padding: 10px 12px 12px; border: 1px solid rgba(201, 160, 255, 0.55); border-left-width: 4px; border-radius: 8px;
+  background: #110d1a; color: var(--ck-text); font-family: var(--ck-font); box-shadow: 0 10px 32px rgba(0, 0, 0, 0.6);
+}
+.ck-training header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.ck-training header b { font-size: 16px; font-weight: 600; color: #c9a0ff; }
+.ck-training > p { margin: 4px 0 8px; font-size: 12.5px; }
+.ck-training ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.ck-training > ul > li {
+  display: grid; grid-template-columns: 140px minmax(0, 1fr) 92px auto; align-items: center; gap: 8px;
+  padding: 5px 8px; border-radius: 6px; background: var(--ck-panel);
+}
+.ck-training > ul > li.is-active { background: rgba(201, 160, 255, 0.12); }
+.ck-training-name { font-weight: 600; cursor: help; }
+.ck-training-params { display: flex; gap: 6px; flex-wrap: wrap; }
+.ck-training-state { font-size: 12px; color: #c9a0ff; font-variant-numeric: tabular-nums; }
+.ck-training-log { list-style: none; margin: 8px 0 0; padding: 0; font-size: 12px; color: var(--ck-soft); }
+.ck-training-log span { color: var(--ck-dim); margin-right: 8px; font-variant-numeric: tabular-nums; }
+
+/* =====================================================================
+   Fenêtre « Vérification des vols de ce poste » (application GCS, page FlightCheck)
+   Fenêtre à part, même apparence que le cockpit ; défile verticalement.
+   ===================================================================== */
+.ck.ck-check { display: flex; flex-direction: column; gap: 12px; padding: 12px 18px; }
+.ck-check-bar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding-bottom: 10px; border-bottom: 1px solid var(--ck-border); }
+.ck-check-bar img { border-radius: 7px; }
+.ck-check-title { display: flex; flex-direction: column; line-height: 1.2; margin-right: auto; min-width: 0; }
+.ck-check-title b { font-size: 18px; font-weight: 600; }
+.ck-check-title small { font-size: 12px; color: var(--ck-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ck-check-period { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ck-soft); }
+.ck-check-body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 10px; padding-right: 4px; }
+.ck-check-state { gap: 8px; }
+.ck-check-state b { font-size: 16px; }
+.ck-progress.is-wide { width: 100%; height: 6px; }
+.ck-check-summary { gap: 8px; flex-shrink: 0; }
+.ck-check-counts { display: flex; flex-wrap: wrap; gap: 8px 26px; font-size: 15px; color: var(--ck-soft); }
+.ck-check-counts b { font-size: 24px; font-weight: 600; margin-right: 6px; color: var(--ck-text); }
+.ck-check-counts .is-danger b { color: var(--ck-danger); }
+.ck-check-counts .is-warn b { color: var(--ck-warn); }
+.ck-check-counts .is-ok b { color: var(--ck-ok); }
+.ck-check-showok { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ck-soft); cursor: pointer; align-self: flex-start; white-space: nowrap; }
+.ck-check-showok input { width: 16px; height: 16px; min-width: 0; margin: 0; padding: 0; flex: none; accent-color: var(--ck-real); }
+.ck-check-empty { margin: 8px 2px; font-size: 14px; }
+.ck-check-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.ck-check-item { gap: 8px; flex-shrink: 0; overflow: visible; animation: none; }
+.ck-check-item.is-ignored { opacity: 0.6; }
+.ck-check-row { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; font-size: 14px; }
+.ck-check-when { font-size: 15px; font-weight: 600; }
+.ck-check-file { font-size: 12px; }
+.ck-check-actions { margin-left: auto; display: inline-flex; gap: 8px; flex-wrap: wrap; }
+.ck-check-status { padding: 2px 8px; border-radius: 4px; border: 1px solid var(--ck-border-2); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.ck-check-status.is-danger { color: var(--ck-danger); border-color: rgba(255, 77, 79, 0.6); }
+.ck-check-status.is-warn { color: var(--ck-warn); border-color: rgba(245, 166, 35, 0.6); }
+.ck-check-status.is-ok { color: var(--ck-ok); border-color: rgba(53, 208, 127, 0.5); }
+.ck-check-status.is-dim { color: var(--ck-dim); }
+.ck-check-detail { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.ck-check-detail ul { margin: 0; padding-left: 18px; color: var(--ck-warn); }
+.ck-check .is-warn { color: var(--ck-warn); }
+.ck-check .is-danger { color: var(--ck-danger); }
+.ck-check-save { display: flex; flex-direction: column; gap: 10px; max-width: 640px; padding-top: 8px; border-top: 1px solid var(--ck-border); }
+.ck-check-save-foot { display: flex; justify-content: flex-end; gap: 10px; }

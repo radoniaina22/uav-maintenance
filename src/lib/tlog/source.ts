@@ -50,7 +50,15 @@ export interface GcsBridge {
   latestVersion?(): Promise<string | null>;
   onLatest?(cb: (version: string) => void): () => void;
   onLan?(cb: (msg: Record<string, unknown> & { instance: string; from: string; receivedAt: number; sentAt: number }) => void): () => void;
+  /** vérification des vols du poste (versions 0.6.6+) : tlog du dossier des logs modifiés depuis `days` jours */
+  tlogList?(days: number): Promise<{ dir: string; files: TlogFileInfo[] }>;
+  /** morceau d'un tlog ; busy = fichier tenu par Mission Planner (connexion en cours) */
+  tlogRead?(path: string, offset: number, length: number): Promise<{ bytes: Uint8Array } | { busy: true }>;
+  /** fin de la vérification automatique (fenêtre cachée) */
+  checkDone?(): Promise<boolean>;
 }
+
+export interface TlogFileInfo { path: string; dir: string; name: string; size: number; mtimeMs: number }
 
 export interface GcsTokens { access_token: string; refresh_token: string }
 export interface GcsAccount { userId: string; email: string; name: string; pilotId: string | null; portName: string | null; hasToken: boolean; lastUsed: number; pinLength: number | null }

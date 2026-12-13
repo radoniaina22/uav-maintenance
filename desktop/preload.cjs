@@ -44,4 +44,9 @@ contextBridge.exposeInMainWorld('gcs', {
   // dernière version publiée avec le site (sans installateur)
   latestVersion: () => ipcRenderer.invoke('gcs:latestVersion'),
   onLatest: (cb) => on('gcs:latest', cb),
+  // vérification des vols du poste (0.6.6+) : tlog des derniers jours, lus par morceaux
+  tlogList: (days) => ipcRenderer.invoke('gcs:tlogList', { days }),
+  tlogRead: (path, offset, length) => ipcRenderer.invoke('gcs:tlogRead', { path, offset, length })
+    .then((r) => (r.busy ? { busy: true } : { bytes: new Uint8Array(r.bytes) })),
+  checkDone: () => ipcRenderer.invoke('gcs:checkDone'),
 });

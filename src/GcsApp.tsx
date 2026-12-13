@@ -1,5 +1,6 @@
 // Application Windows GCS : uniquement le cockpit (Pilotage) et les pages utiles juste après un vol
-// (fiche du vol, CRM à signer, OT créé depuis un constat), ouvertes dans des fenêtres secondaires.
+// (fiche du vol, CRM à signer, OT créé depuis un constat) et la vérification des vols du poste, ouverts dans des
+// fenêtres secondaires.
 // Le reste du site s'ouvre dans le navigateur. Les pilotes se succèdent au sol avec un code PIN (lib/gcs.ts).
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
@@ -22,6 +23,7 @@ const FlightDetail = lazyPage(() => import('./pages/FlightDetail'));
 const FlightForm = lazyPage(() => import('./pages/FlightForm'));
 const FlightCrm = lazyPage(() => import('./pages/FlightCrm'));
 const WorkOrderDetail = lazyPage(() => import('./pages/WorkOrderDetail'));
+const FlightCheck = lazyPage(() => import('./pages/FlightCheck'));
 
 /** « ne pas mémoriser » choisi pour ce compte : on ne redemande pas jusqu'à la fermeture de l'application */
 const SKIP_KEY = 'uav.gcs.noRemember';
@@ -182,6 +184,8 @@ function GcsShell({ accounts, reloadAccounts, lost }: {
         <Suspense fallback={<PageLoading />}>
           <Routes>
             <Route path="pilotage" element={<Pilotage />} />
+            {/* fenêtre à part (vérification des vols du poste), jamais dans le cockpit */}
+            <Route path="verification" element={<FlightCheck />} />
             <Route element={<DocLayout name={name} />}>
               <Route path="vols/:id" element={<FlightDetail />} />
               <Route path="vols/:id/modifier" element={<FlightForm />} />

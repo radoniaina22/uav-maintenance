@@ -84,7 +84,7 @@ const km = (a: { lat: number; lon: number }, b: { lat: number; lon: number }) =>
 const n1 = (v: number) => v.toLocaleString('fr-FR', { maximumFractionDigits: 1 });
 
 /** valeur estimée (interpolée) à une distance de mission */
-function estAt(points: EstimatePoint[], d: number, key: 'cumMah' | 'v' = 'cumMah'): number | null {
+export function estAt(points: EstimatePoint[], d: number, key: 'cumMah' | 'v' = 'cumMah'): number | null {
   if (!points.length) return null;
   if (d <= points[0].km) return points[0][key];
   for (let i = 1; i < points.length; i++) {
@@ -99,7 +99,7 @@ function estAt(points: EstimatePoint[], d: number, key: 'cumMah' | 'v' = 'cumMah
 }
 
 /** temps estimé (ms après le décollage) à une distance de mission */
-function etaAt(points: EstimatePoint[], d: number, t0: number): number {
+export function etaAt(points: EstimatePoint[], d: number, t0: number): number {
   if (d <= points[0].km) return points[0].eta - t0;
   for (let i = 1; i < points.length; i++) {
     if (d <= points[i].km) {
@@ -283,6 +283,18 @@ export function compareFlight(est: WindpathEstimate, f: FlightSummary | null, li
     curves: { estMah: estMahCurve, realMah, projMah, estV: estVCurve, realV },
     level, reasons, landed, endUnknown,
   };
+}
+
+/**
+ * Décollage d'un vol dont le suivi a commencé drone déjà armé (et sans état gardé à reprendre) : début du suivi moins
+ * le temps prévu par WindPath pour arriver au point de la mission où était le drone. ~40 s d'écart sur un tlog réel.
+ */
+export function estimateTakeoff(est: WindpathEstimate, f: FlightSummary): number | null {
+  if (est.points.length < 2) return null;
+  const s0 = f.series.find((s) => s.lat !== null && s.lon !== null && s.wp !== null);
+  if (!s0) return null;
+  const x = missionProgress(est.points, s0.wp, { lat: s0.lat!, lon: s0.lon! }, s0.phase === 'sol' ? 'croisiere' : s0.phase);
+  return Math.round(s0.t - etaAt(est.points, x, est.points[0].eta));
 }
 
 /** Estimation pendant une perte de liaison télémétrie (rien n'est mesuré) */

@@ -398,7 +398,7 @@ function appUrl() {
 }
 
 /** pages de l'application ouvertes dans une fenêtre secondaire de l'appli GCS (même liste que GcsApp.tsx) */
-const DOC_ROUTES = [/^\/vols\/[^/]+$/, /^\/vols\/[^/]+\/(crm|modifier)$/, /^\/ordres-travail\/[^/]+$/];
+const DOC_ROUTES = [/^\/vols\/[^/]+$/, /^\/vols\/[^/]+\/(crm|modifier)$/, /^\/ordres-travail\/[^/]+$/, /^\/verification$/];
 const sameOrigin = (a, b) => { try { const x = new URL(a), y = new URL(b); return x.protocol === y.protocol && x.host === y.host; } catch { return false; } };
 const hashRoute = (url) => { try { return new URL(url).hash.replace(/^#/, '').split('?')[0]; } catch { return ''; } };
 const appWebPreferences = () => ({ preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true });
@@ -434,6 +434,8 @@ app.on('web-contents-created', (_e, wc) => {
 });
 
 const DEV_ICON = path.join(__dirname, 'build', 'icon.png');
+/** fenêtre du cockpit */
+let mainWin = null;
 
 function createWindow() {
   const win = new BrowserWindow({
@@ -580,6 +582,79 @@ ipcMain.handle('gcs:closeOthers', (e) => {
   BrowserWindow.getAllWindows().forEach((w) => { if (w.webContents !== e.sender && !w.isDestroyed()) w.close(); });
   return true;
 });
+// ---------------------------------------------------------------------------------------------
+// Vérification des vols du poste (0.6.6) : la page lit les tlog de Mission Planner des derniers jours et les compare
+// à la base en ligne (vols jamais enregistrés, heures ou distance fausses). Lecture seule, dossier des logs uniquement.
+
+/** tlog du dossier des logs modifiés depuis `days` jours (Mission Planner : logs\<TYPE>\<sysid>\) */
+ipcMain.handle('gcs:tlogList', (_e, req) => {
+  const days = Math.min(Math.max(Number(req?.days) || 7, 1), 90);
+  const since = Date.now() - days * 86400e3;
+  const out = [];
+  const walk = (d, level) => {
+    let entries;
+    try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) { if (level < 3) walk(p, level + 1); continue; }
+      if (!e.name.toLowerCase().endsWith('.tlog')) continue;
+      try {
+        const st = fs.statSync(p);
+        if (st.mtimeMs >= since && st.size > 0) out.push({ path: p, dir: d, name: e.name, size: st.size, mtimeMs: st.mtimeMs });
+      } catch { /* fichier disparu entre-temps */ }
+    }
+  };
+  const dir = logDir();
+  walk(dir, 0);
+  return { dir, files: out };
+});
+
+/** morceau d'un tlog du dossier des logs ; { busy: true } si Mission Planner le tient ouvert (connexion en cours) */
+ipcMain.handle('gcs:tlogRead', (_e, req) => {
+  const file = path.resolve(String(req?.path ?? ''));
+  const root = path.resolve(logDir());
+  if (!file.toLowerCase().endsWith('.tlog') || !file.startsWith(root + path.sep)) throw new Error('Fichier hors du dossier des logs');
+  const offset = Math.max(0, Number(req?.offset) || 0);
+  const length = Math.min(Math.max(1, Number(req?.length) || READ_CHUNK), 8 * READ_CHUNK);
+  let fd;
+  try { fd = fs.openSync(file, 'r'); } catch (err) {
+    if (err && (err.code === 'EBUSY' || err.code === 'EPERM')) return { busy: true };
+    throw err;
+  }
+  try {
+    const buf = Buffer.alloc(length);
+    const n = fs.readSync(fd, buf, 0, length, offset);
+    return { bytes: buf.subarray(0, n) };
+  } catch (err) {
+    if (err && (err.code === 'EBUSY' || err.code === 'EPERM')) return { busy: true };
+    throw err;
+  } finally { fs.closeSync(fd); }
+});
+
+// Vérification automatique : fenêtre cachée quelques minutes après le démarrage puis toutes les 6 h.
+// Le résultat est gardé par la page (stockage local) ; le cockpit n'en montre qu'un rappel discret.
+/** premier passage après le démarrage ; UAV_GCS_CHECK_DELAY_MS le raccourcit (essais) */
+const CHECK_FIRST_MS = Number(process.env.UAV_GCS_CHECK_DELAY_MS) || 3 * 60_000;
+const CHECK_EVERY_MS = 6 * 3600_000;
+const CHECK_TIMEOUT_MS = 20 * 60_000;
+let checkWin = null;
+function runBackgroundCheck() {
+  if (checkWin && !checkWin.isDestroyed()) return;
+  const base = appUrl().url.split('#')[0];
+  checkWin = new BrowserWindow({ show: false, width: 1000, height: 800, title: 'Vérification des vols', webPreferences: appWebPreferences() });
+  const w = checkWin;
+  const timer = setTimeout(() => { if (!w.isDestroyed()) { log('warn', 'Vérification des vols : délai dépassé, arrêtée'); w.destroy(); } }, CHECK_TIMEOUT_MS);
+  w.on('closed', () => { clearTimeout(timer); if (checkWin === w) checkWin = null; });
+  // fenêtre cachée : sans ça Chromium ralentit ses minuteries et la lecture traînerait (processus séparé du cockpit)
+  w.webContents.setBackgroundThrottling(false);
+  void w.loadURL(`${base}#/verification?auto=1`);
+}
+ipcMain.handle('gcs:checkDone', (e) => {
+  const w = BrowserWindow.fromWebContents(e.sender);
+  if (w && w === checkWin) setImmediate(() => { if (!w.isDestroyed()) w.destroy(); });
+  return true;
+});
+
 ipcMain.handle('gcs:openSite', (_e, route) => {
   const r = typeof route === 'string' && /^\/[\w\-/]*$/.test(route) ? route : '/';
   void shell.openExternal(`${ONLINE_URL}#${r}`);
@@ -637,7 +712,7 @@ ipcMain.handle('gcs:installUpdate', () => {
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', () => {
-    const w = BrowserWindow.getAllWindows()[0];
+    const w = mainWin && !mainWin.isDestroyed() ? mainWin : BrowserWindow.getAllWindows().find((x) => x.isVisible());
     if (w) { if (w.isMinimized()) w.restore(); w.focus(); }
   });
   app.whenReady().then(() => {
@@ -645,7 +720,10 @@ else {
     log('info', `Démarrage UAV Maintenance GCS ${APP_VERSION}${app.isPackaged ? '' : ' (développement)'} · Windows ${os.release()} · ${os.hostname()}`);
     serveBundledSite();
     startLan();
-    setupUpdates(createWindow());
+    mainWin = createWindow();
+    setupUpdates(mainWin);
+    setTimeout(runBackgroundCheck, CHECK_FIRST_MS);
+    setInterval(runBackgroundCheck, CHECK_EVERY_MS);
     setTimeout(checkLatestVersion, 15_000);
     setInterval(checkLatestVersion, 3 * 3600_000);
   });

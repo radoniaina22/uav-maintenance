@@ -140,6 +140,27 @@ export interface FlightSummary {
   series: Sample[];
 }
 
+/**
+ * État d'un vol en cours gardé par l'application GCS (localStorage), pour le reprendre si le suivi recommence drone
+ * déjà armé (application redémarrée, page rechargée) : heure de décollage, tension de départ, compteurs, phases.
+ * Heures en horloge du PC (celle des paquets), comme l'état interne du suivi.
+ */
+export interface FlightSnapshot {
+  v: 1;
+  sysid: number;
+  boardUid: string | null;
+  /** mise sous tension du drone (horloge du PC − temps depuis le démarrage) : même valeur = même session du drone */
+  powerOnAt: number;
+  /** dernier paquet du drone au moment de la sauvegarde */
+  lastT: number;
+  phase: PhaseId;
+  live: Pick<Live, 'armedAt' | 'takeoffAt' | 'transitionAt' | 'dropAt' | 'dropEstimated' | 'landingStartAt' | 'mah0' | 'vtolMah0'
+    | 'voltageStart' | 'voltageMin' | 'phases' | 'passes' | 'distanceKm' | 'lastPos' | 'maxRelAlt' | 'qrf' | 'goArounds' | 'home' | 'events'>;
+}
+/** écart toléré sur l'heure de mise sous tension (paquets en retard, horloge du PC) */
+const RESUME_POWER_ON_TOLERANCE_MS = 15000;
+const RESUME_MAX_AGE_MS = 6 * 3600e3;
+
 const DROP_SERVO = 15;
 const NOTABLE = /Transition|waypoint|PAYLOAD|VTOL|Land|ailsafe|Battery|EKF|GPS|Mission:|airspeed|Rangefinder|Throttle|Crash|Fence|Terrain/i;
 
@@ -228,6 +249,8 @@ export class FlightTracker {
   wp: number | null = null;
 
   private live: Live | null = null;
+  /** vol gardé par l'application, repris si le suivi commence drone déjà armé dans la même session du drone */
+  private resume: FlightSnapshot | null = null;
   /** état du vol figé au début d'une longue perte de télémétrie (en attendant de savoir si le drone vole encore) */
   private frozen: FlightSummary | null = null;
   private lastBootMs: number | null = null;
@@ -373,6 +396,7 @@ export class FlightTracker {
         }
         // Des paquets arrivent parfois dans le désordre (deux liaisons) : on ne recule pas.
         this.lastBootMs = Math.max(this.lastBootMs ?? 0, st.bootMs);
+        this.tryResume(t, st.bootMs);
         if (this.clockOffsetMs === null && st.unixMs > 1.6e12) this.clockOffsetMs = Math.round(st.unixMs - t);
         break;
       }
@@ -633,6 +657,62 @@ export class FlightTracker {
     this.live!.dropAt = dropAt;
     this.event(dropAt, `Largage (${why})`);
     if (this.phase === 'croisiere') this.setPhase(now, 'retour');
+  }
+
+  /** état du vol en cours à garder (null hors vol, ou suivi commencé en vol sans reprise) */
+  snapshot(): FlightSnapshot | null {
+    const L = this.live;
+    if (!L || !this.armed || L.startedInFlight || L.takeoffAt === null || this.sysid === null || this.lastBootMs === null || this.lastVehicleT === null) return null;
+    return {
+      v: 1, sysid: this.sysid, boardUid: this.boardUid, powerOnAt: this.lastVehicleT - this.lastBootMs, lastT: this.lastVehicleT, phase: this.phase,
+      live: structuredClone({
+        armedAt: L.armedAt, takeoffAt: L.takeoffAt, transitionAt: L.transitionAt, dropAt: L.dropAt, dropEstimated: L.dropEstimated,
+        landingStartAt: L.landingStartAt, mah0: L.mah0, vtolMah0: L.vtolMah0, voltageStart: L.voltageStart, voltageMin: L.voltageMin,
+        phases: L.phases, passes: L.passes, distanceKm: L.distanceKm, lastPos: L.lastPos, maxRelAlt: L.maxRelAlt, qrf: L.qrf, goArounds: L.goArounds,
+        home: L.home, events: L.events.slice(-100),
+      }),
+    };
+  }
+
+  /** propose un vol gardé : repris dès que le suivi commence drone armé dans la même session du drone */
+  offerResume(s: FlightSnapshot | null) {
+    this.resume = s && s.v === 1 ? s : null;
+  }
+
+  private tryResume(t: number, bootMs: number) {
+    const s = this.resume, L = this.live;
+    if (!s || !L || !L.startedInFlight || this.sysid !== s.sysid) return;
+    if (s.boardUid && this.boardUid && s.boardUid !== this.boardUid) return;
+    if (t - s.lastT > RESUME_MAX_AGE_MS || Math.abs(t - bootMs - s.powerOnAt) > RESUME_POWER_ON_TOLERANCE_MS) {
+      this.resume = null;
+      return;
+    }
+    this.resume = null;
+    const k = s.live;
+    const restartAt = L.armedAt;
+    // mAh déjà comptés depuis le début de ce suivi : rebasés sur le compteur à l'armement d'origine
+    const dMah = L.mah0 !== null && k.mah0 !== null ? L.mah0 - k.mah0 : 0;
+    const dVtol = L.vtolMah0 !== null && k.vtolMah0 !== null ? L.vtolMah0 - k.vtolMah0 : 0;
+    for (const x of L.series) { x.mah += dMah; x.vtolMah += dVtol; }
+    for (const x of L.passes) { x.mah += dMah; x.vtolMah += dVtol; }
+    const passes = [...k.passes, ...L.passes.filter((p) => !k.passes.some((q) => q.seq === p.seq))];
+    // distance pendant l'arrêt : ligne droite entre la dernière position gardée et la première après la reprise
+    const firstPos = L.series.find((x) => x.lat !== null && x.lon !== null);
+    const bridge = k.lastPos && firstPos ? haversineKm(k.lastPos, { lat: firstPos.lat!, lon: firstPos.lon! }) : 0;
+    const vMin = [k.voltageMin, L.voltageMin].filter((x): x is { v: number; t: number } => !!x).sort((a, b) => a.v - b.v)[0] ?? null;
+    Object.assign(L, {
+      armedAt: k.armedAt, startedInFlight: false, takeoffAt: k.takeoffAt, transitionAt: k.transitionAt ?? L.transitionAt,
+      dropAt: k.dropAt ?? L.dropAt, dropEstimated: k.dropAt !== null ? k.dropEstimated : L.dropEstimated,
+      landingStartAt: k.landingStartAt ?? L.landingStartAt, mah0: k.mah0 ?? L.mah0, vtolMah0: k.vtolMah0 ?? L.vtolMah0,
+      voltageStart: k.voltageStart, voltageMin: vMin, phases: k.phases, passes, distanceKm: k.distanceKm + bridge + L.distanceKm,
+      maxRelAlt: Math.max(k.maxRelAlt, L.maxRelAlt), qrf: k.qrf ?? L.qrf, goArounds: k.goArounds + L.goArounds,
+      home: k.home ?? L.home, events: [...k.events, ...L.events],
+    });
+    // le suivi ne connaît pas les phases pendant l'arrêt : on garde celle d'avant, les messages suivants la mettent à jour
+    this.phase = s.phase;
+    // arrêt du suivi : signalé comme une coupure de télémétrie (valeurs interpolées sur cette période)
+    if (restartAt - s.lastT > 5000) L.gaps.push({ t: s.lastT, seconds: Math.round((restartAt - s.lastT) / 1000) });
+    this.event(t, `Vol repris après redémarrage du suivi (décollage ${new Date((k.takeoffAt ?? k.armedAt) + (this.clockOffsetMs ?? 0) + 3 * 3600e3).toISOString().slice(11, 19)})`);
   }
 
   /** vrai redémarrage du drone : compteur depuis le démarrage revenu près de zéro (pas un paquet en retard) */

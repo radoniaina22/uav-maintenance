@@ -11,8 +11,8 @@ export type { GcsAccount };
 
 /** vrai dans l'application Windows GCS (preload Electron présent) */
 export const isGcsApp = (): boolean => !!gcsBridge();
-/** fenêtre secondaire (fiche du vol, CRM, OT) ouverte depuis le cockpit */
-export const isGcsChild = (): boolean => typeof window !== 'undefined' && !!window.opener;
+/** fenêtre secondaire (fiche du vol, CRM, OT, vérification des vols) ouverte depuis le cockpit, ou vérification cachée */
+export const isGcsChild = (): boolean => typeof window !== 'undefined' && (!!window.opener || window.location.hash.startsWith('#/verification'));
 /** la version de l'application sait mémoriser les comptes (0.6+) */
 export const canRememberAccounts = (): boolean => !!gcsBridge()?.accountSave;
 
