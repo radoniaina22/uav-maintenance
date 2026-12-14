@@ -737,13 +737,14 @@ export default function Pilotage() {
       delay_s: cmp?.delayS != null ? Math.round(cmp.delayS) : null,
       takeoff_at: iso(flight?.takeoffAt),
       landing_eta: iso(cmp?.projectedLandingAt),
+      drop_eta: iso(dropTime),
       mission_name: mission?.length ? 'Mission lue dans le drone (application GCS)' : 'Mission non lue (application GCS)',
       route: route.length ? route.slice(0, 500) : null,
       drop_index: dropSeq >= 0 ? dropSeq : null,
       battery_pct: cmp?.remainingPct != null ? Math.round(Math.max(-50, Math.min(150, cmp.remainingPct))) : null,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hasTelemetry, mission, est, landed, flight?.takeoffAt, t.pos?.lat, t.pos?.lon, t.relAlt, phase, next?.seq, cmp?.delayS, cmp?.projectedLandingAt]);
+  }, [hasTelemetry, mission, est, landed, flight?.takeoffAt, t.pos?.lat, t.pos?.lon, t.relAlt, phase, next?.seq, cmp?.delayS, cmp?.projectedLandingAt, dropTime]);
   const gps = useGpsShare({ enabled: mode === 'direct' && !testMode, userId: session.user.id, droneId, dronePortId: drone?.drone_port_id ?? null, live: gpsLive, stale: linkLost });
   // même position diffusée aux autres portables du réseau local (chaque seconde, hors liaison perdue et mode essai)
   useLanBroadcast({ enabled: mode === 'direct' && !testMode && !linkLost, live: gpsLive, droneId, droneCode: drone?.code ?? null,

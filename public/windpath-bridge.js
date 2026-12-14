@@ -903,6 +903,7 @@
         .uav-tf-card b { display: flex; align-items: center; gap: 6px; color: #fff; font-size: 11.5px; font-weight: 800; }
         .uav-tf-card b small { color: #b9a6ef; font-size: 10px; font-weight: 600; }
         .uav-tf-card em { margin-top: 2px; padding: 1px 6px; border-radius: 6px; font-style: normal; font-weight: 800; background: rgba(245, 181, 68, 0.15); color: #f5b544; }
+        .uav-tf-card .uav-tf-times { margin-top: 2px; padding-top: 2px; border-top: 1px solid rgba(124, 77, 255, 0.35); color: #fff; font-variant-numeric: tabular-nums; }
         .uav-tf.sol .uav-tf-card, .uav-tf.arrive .uav-tf-card { opacity: 0.8; }
         .uav-tf.warn .uav-tf-sym { background: #a8741b; border-color: #ffe2a8; box-shadow: 0 0 0 6px rgba(245, 181, 68, 0.3); }
         .uav-tf.warn .uav-tf-card { box-shadow: inset 0 0 0 1.5px #f5b544, 0 8px 20px -8px rgba(0, 0, 0, 0.8); }
@@ -2429,6 +2430,7 @@
       delay_s: d ? Math.round(d.ms / 1000) : null,
       takeoff_at: iso(wps[0].actualPassedAt),
       landing_eta: finite(last.etaTimestamp) ? iso(last.actualPassedAt || last.etaTimestamp + shift) : null,
+      drop_eta: drop >= 0 && finite(wps[drop].etaTimestamp) ? iso(wps[drop].actualPassedAt || wps[drop].etaTimestamp + shift) : null,
       mission_name: state.missionName || null,
       route: wps.map((w) => [Math.round(w.lat * 1e6) / 1e6, Math.round(w.lon * 1e6) / 1e6, finite(w.altitude) ? Math.round(w.altitude) : null]),
       drop_index: drop >= 0 ? drop : null,
@@ -2520,9 +2522,16 @@
       const delay = f.delay_s != null && Math.abs(f.delay_s) >= 30 ? `${f.delay_s > 0 ? '+' : '−'}${fmtDur(f.delay_s * 1000)}` : f.delay_s != null ? 'à l\'heure' : '';
       const line2 = f.status === 'sol' ? 'au sol' : f.status === 'arrive' ? 'arrivé' : [f.source === 'gps' ? 'GPS' : null, f.phase, finite(f.altitude_m) ? `${f.altitude_m} m` : null, f.ground_speed_ms != null ? `${f.ground_speed_ms} m/s` : null].filter(Boolean).join(' · ');
       const line3 = f.status === 'vol' ? [f.next_label && eta ? `${f.next_label} · ETA ${eta}` : null, delay].filter(Boolean).join(' · ') : '';
+      // horaires du vol : décollage (réel), largage et atterrissage (réels une fois passés, sinon estimés « ≈ »)
+      const at = (iso) => { const t = iso ? Date.parse(iso) : NaN; return finite(t) ? `${t > now ? '≈' : ''}${hhmm(t)}` : null; };
+      const times = f.status === 'sol' ? '' : [
+        at(f.takeoff_at) && `Déc. ${at(f.takeoff_at)}`,
+        at(f.drop_eta) && `Larg. ${at(f.drop_eta)}`,
+        at(f.landing_eta) && `Att. ${at(f.landing_eta)}`,
+      ].filter(Boolean).join(' · ');
       const html = `<div class="uav-tf ${t.level} ${f.status}"><span class="uav-tf-sym"><svg viewBox="0 0 24 24" style="transform:rotate(${finite(f.heading_deg) ? f.heading_deg : 0}deg)"><path d="m12 2 3 11 6 4v3l-7-2-2 4-2-4-7 2v-3l6-4 3-11Z"/></svg></span>`
         + `<span class="uav-tf-card"><b><i class="sig ${signal}" title="${signal === 'ok' ? 'Position à jour' : signal === 'late' ? 'Mise à jour il y a plus de 15 s' : 'Signal perdu'}"></i>${esc(f.drone_code)}<small>${esc(f.pilot_name || '')}</small></b>`
-        + `<span>${esc(signal === 'lost' ? `signal perdu · il y a ${Math.round(age / 60)} min` : line2)}</span>${line3 && signal !== 'lost' ? `<span>${esc(line3)}</span>` : ''}`
+        + `<span>${esc(signal === 'lost' ? `signal perdu · il y a ${Math.round(age / 60)} min` : line2)}</span>${line3 && signal !== 'lost' ? `<span>${esc(line3)}</span>` : ''}${times ? `<span class="uav-tf-times">${esc(times)}</span>` : ''}`
         + `${t.level !== 'none' ? `<em>${t.level === 'danger' ? '⚠ ' : ''}${fmtKm(t.dist)} · ${t.dAlt == null ? 'alt. ?' : Math.abs(t.dAlt) < 10 ? 'même alt.' : `${t.dAlt > 0 ? '+' : '−'}${Math.round(Math.abs(t.dAlt))} m`}</em>` : ''}</span></div>`;
       L.marker([f.lat, f.lon], { interactive: false, keyboard: false, zIndexOffset: 1050,
         icon: L.divIcon({ className: 'uav-tf-icon', html, iconSize: [30, 30], iconAnchor: [15, 15] }) }).addTo(trafficGroup);

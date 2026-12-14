@@ -141,6 +141,8 @@ export interface GpsLive {
   delay_s: number | null;
   takeoff_at: string | null;
   landing_eta: string | null;
+  /** heure du largage : réelle si passé, sinon estimée */
+  drop_eta: string | null;
   mission_name: string | null;
   route: [number, number, number | null][] | null;
   drop_index: number | null;

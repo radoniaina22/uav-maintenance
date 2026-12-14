@@ -536,6 +536,8 @@ export interface LiveFlight {
   delay_s: number | null;
   takeoff_at: string | null;
   landing_eta: string | null;
+  /** heure du largage : réelle si passé, sinon estimée (absente des anciennes versions de l'application GCS) */
+  drop_eta?: string | null;
   mission_name: string | null;
   /** [[lat, lon, altitude], ...] */
   route: [number, number, number | null][] | null;
